@@ -154,11 +154,11 @@ class Panel:
     """One game's cast tab: the shared shape, and the slots this game fills."""
 
     __slots__ = ("bound", "columns", "identifier", "refresh", "group_column", "rows",
-                 "options", "seed", "actions", "shaders", "state_for", "state_name",
+                 "options", "options_after", "seed", "actions", "shaders", "state_for", "state_name",
                  "animations", "expressions", "animation_rules", "animation_open", "face_dataset", "facet")
 
     def __init__(self, bound, columns, identifier, refresh, state_for, state_name,
-                 group_column=None, rows=10, options=None, seed=None, actions=(),
+                 group_column=None, rows=10, options=None, options_after="", seed=None, actions=(),
                  shaders=None, animations=(), expressions=(ENGINE_SHAPES,),
                  animation_rules=None, face_dataset=BLEND_SHAPES_DATASET, facet="", animation_open=None):
         self.bound = bound
@@ -173,6 +173,7 @@ class Panel:
         self.rows = rows
         #: (layout, context, state) -> draws this game's own options.
         self.options = options
+        self.options_after = options_after
         #: (context, state, payload) -> the seed the picked row loads as under this
         #: panel's own options, spelled by the game's hook; None when the options
         #: change nothing about what loads and the payload IS the seed.
@@ -638,11 +639,13 @@ def draw_actor(panel, layout, context, state):
     picked = panel.bound.picked(state)
     options = layout.column(align=True)
     options.enabled = picked is not None
-    if panel.options is not None:
+    if panel.options is not None and not panel.options_after:
         panel.options(options, context, state)
     # 与浏览器同一份导入选项 —— 每个游戏的导入走的都是同一个加载命令。
     from . import browser as app_browser
-    app_browser.draw_import_options(options, context)
+    after = ({panel.options_after: lambda target, ctx: panel.options(target, ctx, state)}
+             if panel.options is not None and panel.options_after else None)
+    app_browser.draw_import_options(options, context, after=after)
     draw_row_verbs(options, panel.seeds_of(context, state), panel.state_name)
     for action in panel.actions:
         options.operator(action)
