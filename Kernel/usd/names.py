@@ -78,3 +78,27 @@ class Namer:
 
     def holds(self, scope, name):
         return name.lower() in self._taken.get(scope, ())
+
+
+class Book:
+    """Names what the source keys: once per key, and unique among everything of one kind, so a key is the same name in every layer
+    it is written to. A layer's own scope hands the second thing of one name its number and so gives one key different names in
+    different layers."""
+
+    def __init__(self):
+        self._names = {}
+        self._taken = {}
+
+    def name(self, kind, key, wanted):
+        known = self._names.get((kind, key))
+        if known is not None:
+            return known
+        taken = self._taken.setdefault(kind, set())
+        name = wanted
+        number = 1
+        while name.lower() in taken:
+            number += 1
+            name = "{0}_{1}".format(wanted, number)
+        taken.add(name.lower())
+        self._names[(kind, key)] = name
+        return name

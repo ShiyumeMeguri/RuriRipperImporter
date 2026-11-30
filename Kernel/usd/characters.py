@@ -108,16 +108,16 @@ def same_points(rig, parts, other_rig, other_parts):
             and all(np.allclose(a.positions, b.positions, atol=_SAME) for a, b in zip(parts, other_parts)))
 
 
-def _material(stage, scope_path, key, statement, textures, layer_path, families, names, made):
+def _material(stage, scope_path, key, statement, textures, layer_path, families, book, made):
     stated = statement.materials.get(key) if key else None
     if stated is None:
         return None
     if key not in made:
-        made[key] = materials.author(stage, scope_path, stated, textures, layer_path, families, names)
+        made[key] = materials.author(stage, scope_path, stated, textures, layer_path, families, book)
     return made[key]
 
 
-def author(layer_path, name, rig, parts, hierarchy, statement, textures, families, volumes=(), attached=()):
+def author(layer_path, name, rig, parts, hierarchy, statement, textures, families, book, volumes=(), attached=()):
     """Write the character ``name`` to ``layer_path``, with the ``volumes`` that sit on its joints and the ``attached``
     cameras, camera-package components and lights that do (``attachments.find``). Returns the root prim's path."""
     stage = stages.create(layer_path, kernel_statement.USD, "Rig {0}".format(name))
@@ -147,7 +147,7 @@ def author(layer_path, name, rig, parts, hierarchy, statement, textures, familie
         node = part.node
         if scope_path is None:
             scope_path = materials.scope(stage, root_path)
-        slot_materials = [_material(stage, scope_path, key, statement, textures, layer_path, families, names, made)
+        slot_materials = [_material(stage, scope_path, key, statement, textures, layer_path, families, book, made)
                            for key in node.materials]
         path = root_path.AppendChild(names.claim(str(root_path), identifier(node.name)))
         geom = geometry.author(stage, path, part.mesh, positions=part.positions, normals=part.normals)

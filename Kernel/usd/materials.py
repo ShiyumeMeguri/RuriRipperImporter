@@ -27,6 +27,9 @@ PRIMVAR = "st"
 #: The name of the prim a layer's materials sit under.
 SCOPE = "Materials"
 
+#: The kind a material's name is unique among in a :class:`.names.Book`.
+MATERIAL_KIND = "material"
+
 _NEUTRAL_TINT = (1.0, 1.0, 1.0, 1.0)
 _NEUTRAL_TILING = (1.0, 1.0, 0.0, 0.0)
 
@@ -220,10 +223,10 @@ def scope(stage, parent_path):
     return UsdGeom.Scope.Define(stage, parent_path.AppendChild(SCOPE)).GetPath()
 
 
-def author(stage, scope_path, stated, textures, layer_path, families, names):
+def author(stage, scope_path, stated, textures, layer_path, families, book):
     """One material in the scope at ``scope_path``: the preview surface, the source's properties, and
-    the textures it reads written beside the layer. Returns the :class:`UsdShade.Material`."""
-    name = names.claim(str(scope_path), identifier(stated.name or "Material"))
+    the textures it reads written beside the layer, named by ``book`` after the material's key. Returns the :class:`UsdShade.Material`."""
+    name = book.name(MATERIAL_KIND, stated.key, identifier(stated.name or "Material"))
     material = UsdShade.Material.Define(stage, scope_path.AppendChild(name))
 
     def place(key):

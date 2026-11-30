@@ -21,7 +21,7 @@ from . import cinemachine as cinemachine_module
 from .hierarchy import Hierarchy
 from .layout import Layout
 from .materials import TextureStore
-from .names import Namer, file_stem, identifier
+from .names import Book, Namer, file_stem, identifier
 from .transforms import move_normals, move_points
 
 
@@ -63,8 +63,13 @@ def _link(first, layer):
         shutil.copyfile(first, layer)
 
 
+def _asset_name(mesh):
+    """The name a piece's root prim has: the mesh's own, or its key where it has none, so one mesh is one name in every scene."""
+    return file_stem(mesh.name or mesh.key)
+
+
 def export(statement, scene_name, root, product, families, extension, textures=None, performances=None, cinemachine=None,
-          taken_characters=(), named_characters=None, owners=None):
+          taken_characters=(), named_characters=None, owners=None, book=None):
     """Write the statement as the tree of layers of ``extension`` under ``root``/assets/``product``. The
     statement must have been read in the usd basis. ``performances``, when given, is asked for the clips each new
     character plays -- ``performances(rig, root_node) -> [clip]`` -- and each is written as a layer of the character's; ``owners``,
@@ -83,13 +88,15 @@ def export(statement, scene_name, root, product, families, extension, textures=N
     ``taken_characters`` too, so that no other character takes it), and a second character a name would go to -- a rig
     that shared the first one's layer before and no longer does -- is named as a new one. Returns a dict of what was written,
     with ``character_names``: for each character layer written, its name, the source path and node index of the rig root it
-    was written for, and the name that rig had (``named_characters``, empty for a rig without one)."""
+    was written for, and the name that rig had (``named_characters``, empty for a rig without one). ``book`` (a :class:`.names.Book`)
+    names the materials of every layer written; one book for every scene of a tree keeps a material key one name throughout."""
     if statement.basis != kernel_statement.USD:
         raise ValueError("a statement is written to USD in the {0} basis, and this one is in {1}.".format(
             kernel_statement.USD, statement.basis))
     started = time.time()
     layout = Layout(root, product, extension)
     folders = Namer()
+    book = book if book is not None else Book()
     for taken in taken_characters:
         folders.claim("characters", taken)
     named = dict(named_characters or {})
@@ -151,7 +158,7 @@ def export(statement, scene_name, root, product, families, extension, textures=N
             report.setdefault("character_names", []).append({"name": name, "root": root_path, "index": index, "was": kept})
             layer_path = layout.character(name)
             match = _Character(layer_path, characters.author(layer_path, name + "_postmodel", rig, parts, hierarchy,
-                                                             statement, textures, families, volumes, attached),
+                                                             statement, textures, families, book, volumes, attached),
                                print_key, rig, parts)
             written.append(match)
             rest = _rest_of(rig, hierarchy)
@@ -196,9 +203,10 @@ def export(statement, scene_name, root, product, families, extension, textures=N
         signature = (node.mesh, node.kind, tuple(node.materials))
         piece = by_signature.get(signature)
         if piece is None:
-            name = folders.claim(("pieces", scene_name), file_stem(mesh.name or node.name))
-            piece = statics.author(layout.static(scene_name, name), name, mesh, node.materials, statement,
-                                   textures, families)
+            name = _asset_name(mesh)
+            folder = folders.claim(("pieces", scene_name), file_stem(mesh.name or node.name))
+            piece = statics.author(layout.static(scene_name, folder), name, mesh, node.materials, statement,
+                                   textures, families, book)
             by_signature[signature] = piece
         pieces[node.index] = piece
     report["piece_layers"] = len(by_signature)
@@ -215,9 +223,10 @@ def export(statement, scene_name, root, product, families, extension, textures=N
         mesh = statement.meshes.get(collider.mesh)
         if mesh is None or not len(mesh.positions):
             continue
-        name = folders.claim(("pieces", scene_name), file_stem(mesh.name or collider.mesh) + "_collision")
-        collision[collider.mesh] = statics.author(layout.static(scene_name, name), name, mesh, [], statement, textures,
-                                                  families)
+        name = _asset_name(mesh)
+        folder = folders.claim(("pieces", scene_name), name + "_collision")
+        collision[collider.mesh] = statics.author(layout.static(scene_name, folder), name, mesh, [], statement, textures,
+                                                  families, book)
     report["collision_layers"] = len(collision)
     report["collider_rows"] = len(stated)
     placements = {}

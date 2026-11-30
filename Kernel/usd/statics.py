@@ -25,8 +25,9 @@ class Piece:
         self.root = Sdf.Path("/" + name)
 
 
-def author(layer_path, name, mesh, material_keys, statement, textures, families):
-    """Write the piece ``name`` to ``layer_path``. Returns the :class:`Piece`."""
+def author(layer_path, name, mesh, material_keys, statement, textures, families, book):
+    """Write the piece ``name`` to ``layer_path``; ``name`` is its root prim's, the mesh's own wherever the piece is written. Returns the
+    :class:`Piece`."""
     stage = stages.create(layer_path, kernel_statement.USD, "Static piece {0}".format(name))
     names = Namer()
     root = UsdGeom.Xform.Define(stage, "/" + name)
@@ -46,7 +47,7 @@ def author(layer_path, name, mesh, material_keys, statement, textures, families)
         if key not in made:
             if folder is None:
                 folder = materials.scope(stage, root.GetPath())
-            made[key] = materials.author(stage, folder, stated, textures, layer_path, families, names)
+            made[key] = materials.author(stage, folder, stated, textures, layer_path, families, book)
         slot_materials.append(made[key])
     mesh_path = root.GetPath().AppendChild(names.claim(str(root.GetPath()), identifier(mesh.name)))
     geom = geometry.author(stage, mesh_path, mesh)
