@@ -72,7 +72,7 @@ def _continuous(quaternions):
     return out
 
 
-def author(layer_path, name, rig, hierarchy, clip, owners=(), by_owner=False):
+def author(layer_path, name, rig, hierarchy, clip, owners=()):
     """Write ``clip`` as the performance of ``rig`` to ``layer_path``. Returns ``{"written", "unplaced", ...}``: whether a
     layer was written, how many of the clip's curves the layer cannot carry by kind (counted here rather than dropped silently),
     and when written the counts of what it moves. A transform curve that lands on no joint of the rig -- an object outside the rig,
@@ -85,10 +85,9 @@ def author(layer_path, name, rig, hierarchy, clip, owners=(), by_owner=False):
     owner that is a joint of the rig, as every other curve is anchored onto the rig's paths: a transform curve moves that joint, a
     blend shape curve names it as its renderer, a property curve states it as its path; where an owner is the rig's root (an empty
     path) the curve stays as it is, a transform curve of the root among the property curves. The clip is a layer of this rig when
-    some curve of it anchors by its own path; the curves of an empty path complete that layer and never make one -- except for a
-    clip the host says is played by its own Animators (``by_owner``: it has curves that anchor by their paths on other rigs), whose
-    curves of an empty path make the layer when an owner of this rig is a joint of it, so that every rig with such an Animator
-    has the clip."""
+    some curve of it anchors by its own path, or when an owner of this rig is a joint of it and the clip has curves of an empty path:
+    a joint's transform is the rig's, so a clip an Animator on a joint plays is the performance of that rig whatever its curves'
+    paths."""
     matrix, vector_sign = _reflection()
     magnitude = np.abs(matrix)
     rate, duration, times = _sampling(clip)
@@ -129,7 +128,7 @@ def author(layer_path, name, rig, hierarchy, clip, owners=(), by_owner=False):
         else:
             reason = "blend_shape:self" if not channel.path else "blend_shape:unmatched"
             unplaced[reason] = unplaced.get(reason, 0) + 1
-    if not moved and not shapes and not (by_owner and homes and (own_transforms or own_shapes)):
+    if not moved and not shapes and not (homes and (own_transforms or own_shapes)):
         if own_shapes:
             unplaced["blend_shape:self"] = unplaced.get("blend_shape:self", 0) + len(own_shapes)
         return {"written": False, "unplaced": unplaced, "transform_curves": 0}
@@ -143,16 +142,8 @@ def author(layer_path, name, rig, hierarchy, clip, owners=(), by_owner=False):
             key = (owner, channel.attribute[len(BLEND_SHAPE_PREFIX):])
             if key not in shapes:
                 shapes[key] = channel.sample(times)[:, 0] / BLEND_SHAPE_UNIT
-    stage = stages.create(layer_path, kernel_statement.USD, "Clip {0} on {1}".format(name, rig.sources[0] if rig.sources else ""))
-    stage.SetTimeCodesPerSecond(rate)
-    stage.SetStartTimeCode(0)
-    stage.SetEndTimeCode(frames - 1)
-    animation = UsdSkel.Animation.Define(stage, "/" + identifier(name))
-    stage.SetDefaultPrim(animation.GetPrim())
-    animation.GetPrim().CreateAttribute("ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(clip.name)
-    animation.GetPrim().CreateAttribute("ruri:sourceKey", Sdf.ValueTypeNames.String, custom=True).Set(clip.key)
-    animation.GetPrim().CreateAttribute("ruri:clipLoop", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(clip.loop))
-    animation.GetPrim().CreateAttribute("ruri:clipDuration", Sdf.ValueTypeNames.Double, custom=True).Set(float(duration))
+    description = "Clip {0} on {1}".format(name, rig.sources[0] if rig.sources else "")
+    stage, animation = _define(layer_path, description, name, clip, rate, frames, duration)
     joints = sorted(moved)
     animation.CreateJointsAttr(Vt.TokenArray([rig.tokens[joint] for joint in joints]))
     translations = animation.CreateTranslationsAttr()
@@ -194,6 +185,23 @@ def author(layer_path, name, rig, hierarchy, clip, owners=(), by_owner=False):
     return {"written": True, "unplaced": unplaced, "joints": len(joints), "frames": frames, "blend_shapes": len(shapes),
             "rate": rate, "property_curves": properties, "transform_curves": transforms, "events": events,
             "anchored_to_owners": len(own_transforms) + len(own_shapes)}
+
+
+def _define(layer_path, description, name, clip, rate, frames, duration):
+    """The stage of a clip's layer and its SkelAnimation prim, with what every layer of a clip states: the clip's identity, loop flag
+    and length."""
+    stage = stages.create(layer_path, kernel_statement.USD, description)
+    stage.SetTimeCodesPerSecond(rate)
+    stage.SetStartTimeCode(0)
+    stage.SetEndTimeCode(frames - 1)
+    animation = UsdSkel.Animation.Define(stage, "/" + identifier(name))
+    stage.SetDefaultPrim(animation.GetPrim())
+    prim = animation.GetPrim()
+    prim.CreateAttribute("ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(clip.name)
+    prim.CreateAttribute("ruri:sourceKey", Sdf.ValueTypeNames.String, custom=True).Set(clip.key)
+    prim.CreateAttribute("ruri:clipLoop", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(clip.loop))
+    prim.CreateAttribute("ruri:clipDuration", Sdf.ValueTypeNames.Double, custom=True).Set(float(duration))
+    return stage, animation
 
 
 def _sampling(clip):
@@ -338,17 +346,8 @@ def author_carrier(layer_path, name, clip):
                 channel.sample(times)[:, 0] / BLEND_SHAPE_UNIT)
         elif channel.class_id == ANIMATOR_CLASS_ID:
             unplaced["float:{0}".format(channel.class_id)] = unplaced.get("float:{0}".format(channel.class_id), 0) + 1
-    stage = stages.create(layer_path, kernel_statement.USD, "Clip {0} on no rig".format(name))
-    stage.SetTimeCodesPerSecond(rate)
-    stage.SetStartTimeCode(0)
-    stage.SetEndTimeCode(frames - 1)
-    animation = UsdSkel.Animation.Define(stage, "/" + identifier(name))
-    stage.SetDefaultPrim(animation.GetPrim())
+    stage, animation = _define(layer_path, "Clip {0} on no rig".format(name), name, clip, rate, frames, duration)
     prim = animation.GetPrim()
-    prim.CreateAttribute("ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(clip.name)
-    prim.CreateAttribute("ruri:sourceKey", Sdf.ValueTypeNames.String, custom=True).Set(clip.key)
-    prim.CreateAttribute("ruri:clipLoop", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(clip.loop))
-    prim.CreateAttribute("ruri:clipDuration", Sdf.ValueTypeNames.Double, custom=True).Set(float(duration))
     animation.CreateJointsAttr(Vt.TokenArray([]))
     _write_shapes(animation, shapes, frames)
     properties, transforms = _write_property_curves(stage, animation, clip, loose)

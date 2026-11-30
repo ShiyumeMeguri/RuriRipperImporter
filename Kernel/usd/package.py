@@ -77,7 +77,6 @@ def export(statement, scene_name, root, product, families, extension, textures=N
     that plays the clip]`` -- which is what a curve of an empty path is anchored to (``animations.author``). The host answers
     for a clip whose own curves have an empty path as the source states them, and with nothing for any other: the root curves a
     humanoid clip's solve states with an empty path belong to the rig's root, not to a nested Animator that plays the clip too.
-    The answer's ``make_layer`` attribute, when true, makes those curves a layer of the rig by themselves (``animations.author``).
     ``cinemachine``, when given, are the components of the camera package the scene carries (``Statement.cinemachine``, read
     with ``scripts``), each written under the node it sits on in the scene layer, or, for a node inside a rig, in the rig's
     layer (``attachments``). ``taken_characters`` are the names (before the ``_postmodel`` suffix) the tree under ``root`` and
@@ -166,11 +165,10 @@ def export(statement, scene_name, root, product, families, extension, textures=N
                 layer = layout.animation(name, animations.layer_stem(clip))
                 found = owners(rig, hierarchy.nodes[index], clip) if owners is not None else ()
                 where = tuple(dict.fromkeys(found))
-                by_owner = bool(getattr(found, "make_layer", False))
-                known = performed.get((rest, clip.key, where, by_owner))
+                known = performed.get((rest, clip.key, where))
                 if known is None:
-                    made = animations.author(layer, identifier(clip.name), rig, hierarchy, clip, where, by_owner)
-                    performed[(rest, clip.key, where, by_owner)] = (layer, made)
+                    made = animations.author(layer, identifier(clip.name), rig, hierarchy, clip, where)
+                    performed[(rest, clip.key, where)] = (layer, made)
                 else:
                     first, made = known
                     if made["written"]:
