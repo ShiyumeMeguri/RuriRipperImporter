@@ -2343,7 +2343,7 @@ _OPTION_ASKS_GAME = {"retarget_face": lambda name: Game.face_retarget_of(name),
                      "import_shadow_proxies": lambda name: Game.shadow_proxies_of(name)}
 
 
-def draw_import_options(layout, context, state=None, answered=()):
+def draw_import_options(layout, context, state=None, answered=(), after=None):
     """Every import option this host honours, in the order the table declares
     them, less the ones the caller ``answered`` itself and so does not ask.
 
@@ -2367,6 +2367,9 @@ def draw_import_options(layout, context, state=None, answered=()):
         if entry.key in _OPTION_NEEDS_RIG:
             row.active = has_rig
         row.prop(state, entry.key, icon=_OPTION_ICONS.get(entry.key, ""))
+        extra = after.get(entry.key) if after else None
+        if extra is not None:
+            extra(layout, context)
 
 
 def draw(layout, context):

@@ -92,6 +92,8 @@ def rebuild(state):
 ROSTER = Schema("Roster", """What this game's cast tab remembers beyond the
 shared record: which language it read the names in.""", (
     Field("language", app_state.STRING, ""),
+    Field("max_potential", app_state.BOOL, False, "Max Potential",
+          "Enable the character's max-potential glowing model parts"),
 ), include=(schemas.FILTER_STATE, schemas.LOADING_STATE, cast_panel.CAST_STATE))
 
 
@@ -217,8 +219,23 @@ def _open_animation_chain(context, state, entry):
         animation_chain.PANEL.open(context, entry.payload)
 
 
+def _options(layout, context, state):
+    entry = BOUND.picked(state)
+    if (bool(entry.cell("max_potential_seed")) if entry is not None else state.facet != NPCS):
+        layout.row(align=True).prop(state, "max_potential")
+
+
+def _seed(_context, state, payload):
+    if state.max_potential:
+        entry = BOUND.picked(state)
+        variant = entry.cell("max_potential_seed") if entry is not None else ""
+        return variant or payload
+    return payload
+
+
 PANEL = cast_panel.Panel(
     BOUND, _COLUMNS, "roster", REFRESH.id, state_of, STATE,
+    options=_options, options_after="detail_level", seed=_seed,
     animation_rules=_animation_rules, actions=(LOAD_EXPRESSIONS.id, weapons.FIND.id), facet=CHARACTERS,
     animation_open=_open_animation_chain,
     # 这个游戏自己写下来的两份目录,与引擎自己答得出的那两份并列在同一格里 ——
