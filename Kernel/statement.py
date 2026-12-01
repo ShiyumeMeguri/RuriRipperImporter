@@ -600,10 +600,11 @@ class Channel:
     for a curve no clip held), and the serialized pre- and post-infinity of the
     curve (``pre_wrap_mode`` and ``post_wrap_mode``: the two integers the source
     stores on the curve, as they are, in the source engine's own value domain;
-    ``None`` where the producer states none). ``class_name`` is the native class a
-    float curve drives, where it is not a script's."""
+    ``None`` where the producer states none). ``component`` is the engine component the curve drives and
+    ``members`` the member of it each of its axes drives (one for a float curve), as the hook's tables state them; a curve the
+    engine has no counterpart for states neither."""
 
-    __slots__ = ("kind", "path", "attribute", "class_id", "class_name", "script_assembly", "script_namespace", "script_class",
+    __slots__ = ("kind", "path", "attribute", "class_id", "component", "members",
                  "pre_wrap_mode", "post_wrap_mode", "times", "values", "in_slopes", "out_slopes", "in_weights", "out_weights",
                  "weighted_modes")
 
@@ -612,10 +613,8 @@ class Channel:
         self.path = _eight_digits(entry["path"])
         self.attribute = _eight_digits(entry.get("attr") or "")
         self.class_id = int(entry.get("classId") or 0)
-        self.class_name = entry.get("className") or ""
-        self.script_assembly = entry.get("scriptAssembly") or ""
-        self.script_namespace = entry.get("scriptNamespace") or ""
-        self.script_class = entry.get("scriptClass") or ""
+        self.component = entry.get("component") or ""
+        self.members = entry.get("members") or ()
         pre_wrap = entry.get("preWrap")
         post_wrap = entry.get("postWrap")
         self.pre_wrap_mode = None if pre_wrap is None else int(pre_wrap)

@@ -31,13 +31,6 @@ PROPERTY_CURVES = "propertyCurves"
 #: The child of a clip's prim that states the animation events the source puts on the clip.
 EVENTS = "events"
 
-#: The class id of a Transform, and the property each kind of transform curve drives on it, with the axes of its components, under
-#: the names the source's own bindings give them. A transform curve no joint of the rig takes is stated as one scalar curve per axis of
-#: these properties.
-TRANSFORM_CLASS_ID = 4
-TRANSFORM_PROPERTIES = {"pos": ("m_LocalPosition", "xyz"), "rot": ("m_LocalRotation", "xyzw"),
-                        "euler": ("m_LocalEulerAnglesRaw", "xyz"), "scale": ("m_LocalScale", "xyz")}
-
 
 def _reflection():
     """The basis' reflection as a 3x3, and the sign a quaternion's vector part takes crossing it."""
@@ -179,7 +172,9 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
                                      for x, y, z, w in columns_r[frame]]), code)
         scales.Set(Vt.Vec3hArray.FromNumpy(np.ascontiguousarray(columns_s[frame], dtype=np.float16)), code)
     _write_shapes(animation, shapes, frames)
-    properties, transforms = _write_property_curves(stage, animation, clip, loose, homes + [""] if at_root else homes)
+    properties, transforms, unmapped = _write_property_curves(stage, animation, clip, loose, homes + [""] if at_root else homes)
+    if unmapped:
+        unplaced["property:engine"] = unmapped
     events = write_events(stage, animation.GetPrim(), clip.events)
     stage.GetRootLayer().Save()
     return {"written": True, "unplaced": unplaced, "joints": len(joints), "frames": frames, "blend_shapes": len(shapes),
@@ -265,49 +260,47 @@ def _scalar_curve(channel, column, curve):
 
 
 def _transform_curves(channels):
-    """The transform curves ``channels`` (each a vector across its axes) as one scalar curve per axis, driving the property of a
-    Transform the source's own binding names (``TRANSFORM_PROPERTIES``) at the path the clip states, in the source's own space and
-    units."""
+    """The transform curves ``channels`` (each a vector across its axes) as one scalar curve per axis, driving the member of the
+    engine component the channel states for that axis, at the path the clip states, in the source's own space and units. Returns
+    ``(the curves, how many channels state no component)``."""
     curves = []
+    unmapped = 0
     for channel in channels:
         if not len(channel.times):
             continue
-        base, axes = TRANSFORM_PROPERTIES[channel.kind]
-        for column, axis in enumerate(axes):
-            curves.append(_scalar_curve(channel, column, {
-                "classId": TRANSFORM_CLASS_ID, "className": "Transform", "path": channel.path,
-                "attribute": "{0}.{1}".format(base, axis)}))
-    return curves
+        if not channel.component:
+            unmapped += 1
+            continue
+        for column, member in enumerate(channel.members):
+            curves.append(_scalar_curve(channel, column, {"component": channel.component, "path": channel.path, "member": member}))
+    return curves, unmapped
 
 
 def _write_property_curves(stage, animation, clip, loose=(), homes=()):
     """The curves of ``clip`` that drive a property of a component or an object, as the child ``propertyCurves`` of the clip's
-    prim: the float curves, and the ``loose`` transform curves (the ones no joint takes). For each, the class of the component
-    it drives, the path of the object it sits on and the property's name as the source states them (the class name of a native
-    class, the script a script component runs), the curve's pre and post wrap mode, and the keys exactly as the source holds them
-    -- times, values and both tangents of a cubic Hermite curve, unsampled, and each key's in weight, out weight and weighted
-    mode. A blend shape weight is the layer's own, and a humanoid muscle is solved into bone curves, so neither is one. A float
-    curve of an empty path is stated once for each of the ``homes`` (the paths in the rig of the objects of the Animators that play
-    the clip, an empty one for an Animator on the rig's root), as the curve of that object. Returns ``(how many curves there are,
-    how many of them are axes of a transform)``."""
+    prim: the float curves, and the ``loose`` transform curves (the ones no joint takes). For each, the engine component it
+    drives and the member of it, as the hook states them, the path of the object it sits on, the curve's pre and post wrap mode,
+    and the keys exactly as the source holds them -- times, values and both tangents of a cubic Hermite curve, unsampled, and each
+    key's in weight, out weight and weighted mode. A blend shape weight is the layer's own, and a humanoid muscle is solved into
+    bone curves, so neither is one; a curve that states no engine component has no counterpart in the engine and is counted, not
+    written. A float curve of an empty path is stated once for each of the ``homes`` (the paths in the rig of the objects of the
+    Animators that play the clip, an empty one for an Animator on the rig's root), as the curve of that object. Returns ``(how many
+    curves there are, how many of them are axes of a transform, how many curves have no counterpart in the engine)``."""
     curves = []
+    unmapped = 0
     for channel in clip.of_kind("float"):
         if channel.attribute.startswith(BLEND_SHAPE_PREFIX) or channel.class_id == ANIMATOR_CLASS_ID or not len(channel.times):
             continue
+        if not channel.component:
+            unmapped += 1
+            continue
         for path in (homes if homes and not channel.path else [channel.path]):
-            curve = {"classId": channel.class_id, "path": path, "attribute": channel.attribute}
-            if channel.class_name:
-                curve["className"] = channel.class_name
-            if channel.script_class:
-                curve["scriptAssembly"] = channel.script_assembly
-                curve["scriptNamespace"] = channel.script_namespace
-                curve["scriptClass"] = channel.script_class
-            curves.append(_scalar_curve(channel, 0, curve))
-    transforms = _transform_curves(loose)
+            curves.append(_scalar_curve(channel, 0, {"component": channel.component, "path": path, "member": channel.members[0]}))
+    transforms, transforms_unmapped = _transform_curves(loose)
     curves.extend(transforms)
     if curves:
         records.attach(stage, animation.GetPrim(), PROPERTY_CURVES, {"curves": curves}, {"prims": 0, "attributes": 0})
-    return len(curves), len(transforms)
+    return len(curves), len(transforms), unmapped + transforms_unmapped
 
 
 def write_events(stage, prim, events):
@@ -350,7 +343,9 @@ def author_carrier(layer_path, name, clip):
     prim = animation.GetPrim()
     animation.CreateJointsAttr(Vt.TokenArray([]))
     _write_shapes(animation, shapes, frames)
-    properties, transforms = _write_property_curves(stage, animation, clip, loose)
+    properties, transforms, unmapped = _write_property_curves(stage, animation, clip, loose)
+    if unmapped:
+        unplaced["property:engine"] = unmapped
     events = write_events(stage, prim, clip.events)
     if unplaced:
         prim.CreateAttribute("ruri:unplaced", Sdf.ValueTypeNames.StringArray, custom=True).Set(
