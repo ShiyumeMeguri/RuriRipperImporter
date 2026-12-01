@@ -31,3 +31,4 @@ RuriRipperImporter 项目特化铁律:通用铁律继承 skill ruri-engineering-
 6.2 Painter 不能 headless,最接近的可跑检查是把 substance_painter 与 PySide6 打桩后真 import 整棵驱动树并实例化驱动(协议缺方法在这一步就是 TypeError);静态尺(纯 AST、不 import、缺宿主 API 也能跑)查未定义全局名、跨模块不存在的属性、指向已删模块的相对 import、模块._私有名、顶层同名重定义、只写不读的局部变量、从插件入口(宿主驱动加各游戏按名加载的页签、分段、投影)出发走不到的模块、没人引用的顶层定义。
 7. 陈述写成 USD 层树只有 Kernel/usd 一处(需要 pxr,不需要任何宿主):按 usd 基读出后一个数不转;同网格同材质集为静态单元、带化身的骨架根为角色,各自一份层加自己的 textures 夹,角色的每个片段另写一份 SkelAnimation 层放进它的 animations 夹,场景层只放变换层级与相对路径引用;碰撞体是其节点(关节上的挂在角色根)下 guide 用途的子 prim,体积只由 ruri:collider: 属性陈述,读取方不从几何反推;层内只用 USD 核心 schema,源头说的一切是 ruri: 命名空间下的基础类型属性,每层 customLayerData 带 ruri:basis 与 ruri:schemaVersion;静态单元的根 prim 名取网格自己的名字(同一个网格的所有单元同名,单元目录另取、不重名),材质 prim 名由 names.Book 按键定名(同一个键在所有层里一个名字),引擎按键登记资产、同键异名即拒产。
 7.1 挂在角色关节上的 Animator 播放的片段(哪怕曲线路径全是空串)也是该角色的 SkelAnimation 层,不写成无骨架载体:引擎只认关节上的骨架层变换曲线,属性变换曲线落在角色关节上即拒产。
+7.2 属性曲线的 ruri:component 与 ruri:member 只来自陈述里钩子给出的引擎组件与成员,py 里不写类号、类名与成员名;钩子没给的曲线在引擎里没有对应,计入 unplaced、不写进层。
