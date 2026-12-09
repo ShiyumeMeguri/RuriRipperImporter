@@ -162,7 +162,7 @@ def export(statement, scene_name, root, product, families, extension, textures=N
             written.append(match)
             rest = _rest_of(rig, hierarchy)
             for clip in (performances(rig, hierarchy.nodes[index]) if performances is not None else ()):
-                layer = layout.animation(name, animations.layer_stem(clip))
+                layer = layout.animation(name, book.name(animations.ANIMATION_KIND, clip.key, file_stem(clip.name)))
                 found = owners(rig, hierarchy.nodes[index], clip) if owners is not None else ()
                 where = tuple(dict.fromkeys(found))
                 known = performed.get((rest, clip.key, where))
@@ -183,7 +183,7 @@ def export(statement, scene_name, root, product, families, extension, textures=N
     report["character_layers"] = len(written)
     for key, clip in offered.items():
         if key not in placed_keys:
-            carried = animations.author_carrier(layout.clip(animations.layer_stem(clip)), identifier(clip.name), clip)
+            carried = animations.author_carrier(layout.clip(book.name(animations.ANIMATION_KIND, key, file_stem(clip.name))), identifier(clip.name), clip)
             report.setdefault("animation_carriers", []).append(dict(carried, clip=clip.name, key=key))
 
     pieces = {}

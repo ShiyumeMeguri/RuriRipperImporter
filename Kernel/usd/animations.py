@@ -13,9 +13,10 @@ from pxr import Gf, Sdf, Usd, UsdSkel, Vt
 
 from .. import statement as kernel_statement
 from . import records, stages
-from .names import Namer, file_stem, identifier
+from .names import Namer, identifier
 
 #: The rate a clip is sampled at when it states none.
+ANIMATION_KIND = "animation"
 DEFAULT_RATE = 30.0
 
 #: How blend shape curves are named in a clip, and what their weight is measured in against the target's.
@@ -353,9 +354,3 @@ def author_carrier(layer_path, name, clip):
     stage.GetRootLayer().Save()
     return {"written": True, "unplaced": unplaced, "joints": 0, "frames": frames, "blend_shapes": len(shapes), "rate": rate,
             "property_curves": properties, "transform_curves": transforms, "events": events}
-
-
-def layer_stem(clip):
-    """The file name of ``clip``'s layer: its name for whoever reads the folder, and its key -- the one thing that tells
-    two clips of the same name apart -- for everything else."""
-    return "{0}__{1}".format(file_stem(clip.name), identifier(clip.key))

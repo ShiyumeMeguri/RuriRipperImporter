@@ -22,7 +22,7 @@ from pxr import Sdf, Vt
 
 from .. import statement as kernel_statement
 from . import stages
-from .names import file_stem, identifier
+from .names import identifier
 
 LIST_COUNT = "ruri:list:count"
 _INT32_LIMIT = 2 ** 31
@@ -110,9 +110,3 @@ def author(layer_path, record, description):
     _write_object(stage, root, record, counts, "")
     stage.GetRootLayer().Save()
     return counts
-
-
-def layer_stem(name, key):
-    """The file name of a record's layer: its name for whoever reads the folder, and its key -- what tells two records
-    of one name apart -- for everything else."""
-    return "{0}__{1}".format(file_stem(name), identifier(key))
