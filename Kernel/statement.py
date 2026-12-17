@@ -691,10 +691,10 @@ class Clip:
 
     @property
     def events(self):
-        """The animation events the source states on the clip, in order: each a dict of ``time`` (seconds), ``functionName``,
-        ``stringParameter``, ``floatParameter``, ``intParameter``, ``messageOptions`` (``SendMessageOptions`` as the source
-        serializes it) and, for an event that passes an object, ``objectReference`` (the asset reference the script records use:
-        ``kind``, ``key``, ``class``, ``name``)."""
+        """The animation events the source states on the clip, in order: each a dict of ``Time`` (seconds), ``FunctionName``,
+        ``StringParameter``, ``FloatParameter``, ``IntParameter``, ``MessageOptions`` (``SendMessageOptions`` as the source
+        serializes it) and, for an event that passes an object, ``ObjectReferenceParameter`` (the asset reference the script
+        records use)."""
         return self.meta.get("events") or []
 
     @property

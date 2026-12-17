@@ -328,21 +328,11 @@ def _write_property_curves(stage, animation, clip, loose=(), homes=()):
 
 def write_events(stage, prim, events):
     """The animation ``events`` of a clip (``Clip.events``) as the child ``events`` of the clip's ``prim``: a list ``events`` of
-    objects, in the order the source holds them, each with ``Time`` (seconds), ``FunctionName``, ``StringParameter``,
-    ``FloatParameter``, ``IntParameter``, ``MessageOptions`` and, for an event that passes an object,
-    ``ObjectReferenceParameter`` (the asset reference the script records use). Returns how many there are."""
+    the objects the source states, in its order. Returns how many there are."""
     if not events:
         return 0
-    listing = []
-    for event in events:
-        item = {"Time": float(event["time"]), "FunctionName": event["functionName"],
-                "StringParameter": event["stringParameter"], "FloatParameter": float(event["floatParameter"]),
-                "IntParameter": int(event["intParameter"]), "MessageOptions": int(event["messageOptions"])}
-        if event.get("objectReference"):
-            item["ObjectReferenceParameter"] = event["objectReference"]
-        listing.append(item)
-    records.attach(stage, prim, EVENTS, {"Events": listing}, {"prims": 0, "attributes": 0})
-    return len(listing)
+    records.attach(stage, prim, EVENTS, {"Events": list(events)}, {"prims": 0, "attributes": 0})
+    return len(events)
 
 
 def author_carrier(layer_path, name, clip):
