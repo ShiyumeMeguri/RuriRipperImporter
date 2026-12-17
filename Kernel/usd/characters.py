@@ -136,7 +136,7 @@ def author(layer_path, name, rig, parts, hierarchy, statement, textures, familie
     # Each joint's own activeSelf, in the order of the joints and without the ancestors' states folded in: a joint is not a
     # prim to carry it, and an object the prefab leaves inactive (a canvas, a pivot) is inactive when the rig is placed.
     skeleton.GetPrim().CreateAttribute("ruri:jointActiveSelf", Sdf.ValueTypeNames.BoolArray, custom=True).Set(
-        Vt.BoolArray([bool(hierarchy.nodes[index].active_self) for index in rig.members]))
+        Vt.BoolArray(rig.active))
     root_node = hierarchy.nodes[rig.root]
     root.GetPrim().CreateAttribute("ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(root_node.name)
     if root_node.avatar:

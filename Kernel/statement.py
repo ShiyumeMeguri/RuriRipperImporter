@@ -698,6 +698,12 @@ class Clip:
         return self.meta.get("events") or []
 
     @property
+    def targets(self):
+        """The target bones the clip carries that no object of the scene is: the IK goals of a humanoid clip, as joint paths below
+        the Animator (UE's ik_foot_root/ik_foot_l and the like), each moved in animator space."""
+        return self.meta.get("targets") or ()
+
+    @property
     def channels(self):
         if self._channels is None:
             floats = (np.frombuffer(self.curves, dtype=np.float32) if self.curves

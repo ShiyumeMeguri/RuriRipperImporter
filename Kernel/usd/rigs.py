@@ -9,6 +9,8 @@ part is attached to, and the rest -- so a rig is cut from the scene with nothing
 
 from __future__ import annotations
 
+import numpy as np
+
 from .. import statement as kernel_statement
 from .names import identifier
 
@@ -96,6 +98,9 @@ class Rig:
         self.parents = []
         self.rest = []
         self.bind = []
+        #: Each joint's local position, rotation and scale at rest, and its own activeSelf.
+        self.poses = []
+        self.active = []
         scope = ("rig", root)
         for joint, index in enumerate(self.members):
             node = hierarchy.nodes[index]
@@ -107,6 +112,25 @@ class Rig:
             local = hierarchy.locals[index]
             self.rest.append(local)
             self.bind.append(local if parent < 0 else self.bind[parent] @ local)
+            self.poses.append((node.position, node.rotation, node.scale))
+            self.active.append(bool(node.active_self))
         self.joint_of_path = {}
         for joint, index in enumerate(self.members):
             self.joint_of_path.setdefault(hierarchy.nodes[index].path, joint)
+
+    def target(self, source):
+        """Add the joint ``source`` and the joints above it that the rig does not have, at rest on the rig's root: a target bone a
+        clip carries (``Clip.targets``) that no object of the scene is."""
+        parent = -1
+        for depth in range(source.count("/") + 1):
+            path = "/".join(source.split("/")[:depth + 1])
+            if path not in self.sources:
+                leaf = path.rsplit("/", 1)[-1]
+                self.tokens.append(leaf if parent < 0 else self.tokens[parent] + "/" + leaf)
+                self.sources.append(path)
+                self.parents.append(parent)
+                self.rest.append(np.eye(4))
+                self.bind.append(np.eye(4) if parent < 0 else self.bind[parent])
+                self.poses.append(((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0)))
+                self.active.append(True)
+            parent = self.sources.index(path)

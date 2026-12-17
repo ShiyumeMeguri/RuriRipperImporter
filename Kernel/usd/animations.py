@@ -147,12 +147,12 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
     columns_r = np.empty((frames, len(joints), 4))
     columns_s = np.empty((frames, len(joints), 3))
     for column, joint in enumerate(joints):
-        node = hierarchy.nodes[rig.members[joint]]
+        position, rotation, scale = rig.poses[joint]
         curves = moved[joint]
         if "pos" in curves:
             columns_t[:, column] = curves["pos"] @ matrix.T
         else:
-            columns_t[:, column] = node.position
+            columns_t[:, column] = position
         if "rot" in curves:
             quaternion = curves["rot"]
         elif "euler" in curves:
@@ -164,8 +164,8 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
             converted = np.concatenate([vector_sign * (quaternion[:, :3] @ matrix.T), quaternion[:, 3:]], axis=1)
             columns_r[:, column] = _continuous(converted)
         else:
-            columns_r[:, column] = node.rotation
-        columns_s[:, column] = curves["scale"] @ magnitude.T if "scale" in curves else node.scale
+            columns_r[:, column] = rotation
+        columns_s[:, column] = curves["scale"] @ magnitude.T if "scale" in curves else scale
     for frame in range(frames):
         code = Usd.TimeCode(frame)
         translations.Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(columns_t[frame], dtype=np.float32)), code)

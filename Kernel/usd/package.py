@@ -156,12 +156,15 @@ def export(statement, scene_name, root, product, families, extension, textures=N
             assigned.add(name.lower())
             report.setdefault("character_names", []).append({"name": name, "root": root_path, "index": index, "was": kept})
             layer_path = layout.character(name)
+            clips = tuple(performances(rig, hierarchy.nodes[index])) if performances is not None else ()
+            for target in dict.fromkeys(target for clip in clips for target in clip.targets):
+                rig.target(target)
             match = _Character(layer_path, characters.author(layer_path, name + "_postmodel", rig, parts, hierarchy,
                                                              statement, textures, families, book, volumes, attached),
                                print_key, rig, parts)
             written.append(match)
             rest = _rest_of(rig, hierarchy)
-            for clip in (performances(rig, hierarchy.nodes[index]) if performances is not None else ()):
+            for clip in clips:
                 layer = layout.animation(name, book.name(animations.ANIMATION_KIND, clip.key, file_stem(clip.name)))
                 found = owners(rig, hierarchy.nodes[index], clip) if owners is not None else ()
                 where = tuple(dict.fromkeys(found))
