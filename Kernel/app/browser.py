@@ -1661,7 +1661,7 @@ LOAD_CABMAP = app_command.COMMANDS.define(
 
 def _export_usd(context, arguments):
     """Open an install, read the characters ``seeds`` name in the usd basis and write them with the clips
-    ``performances`` carry as the USD layer tree under ``root`` (``Kernel.usd.package.export``)."""
+    ``performances`` carry as the USD layer tree under ``root`` (``Kernel.usd.package.export``), mirrored: a file not written again goes with its .meta."""
     from .. import statement as kernel_statement
     from ..usd import layout as usd_layout
     from ..usd import package as usd_package
@@ -1689,7 +1689,18 @@ def _export_usd(context, arguments):
                 return usd_package.export(stated, arguments["scene"], arguments["root"], arguments["product"], (),
                                           usd_layout.BINARY, performances=perform)
 
+    tree = usd_layout.Layout(arguments["root"], arguments["product"], usd_layout.BINARY).base
+    for folder, _children, files in os.walk(tree):
+        for name in files:
+            if not name.endswith(".meta"):
+                os.remove(os.path.join(folder, name))
     report = yield app_command.Read(write, 0.9)
+    for folder, _children, files in os.walk(tree, topdown=False):
+        for name in files:
+            if name.endswith(".meta") and not os.path.exists(os.path.join(folder, name[:-len(".meta")])):
+                os.remove(os.path.join(folder, name))
+        if not os.listdir(folder):
+            os.rmdir(folder)
     _announce(context, "USD written: {0}".format(json.dumps(report, sort_keys=True)))
 
 
