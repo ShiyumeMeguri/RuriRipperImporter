@@ -3,7 +3,7 @@
 The statement hands a clip over already re-anchored onto the rig's joint paths and, for a muscle-encoded clip,
 solved into ordinary bone curves -- in the source engine's own axes, as every animation curve is. This samples
 those curves at the clip's rate, carries each key through the target basis' reflection, and writes the joints the clip
-moves as time samples. Joints it does not mention keep their rest.
+moves as time samples, each beside its source path as the skeleton states it. Joints it does not mention keep their rest.
 """
 
 from __future__ import annotations
@@ -145,6 +145,8 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
     stage, animation = _define(layer_path, description, name, clip, rate, frames, duration)
     joints = sorted(moved)
     animation.CreateJointsAttr(Vt.TokenArray([rig.tokens[joint] for joint in joints]))
+    animation.GetPrim().CreateAttribute("ruri:jointSourcePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+        Vt.StringArray([rig.sources[joint] for joint in joints]))
     translations = animation.CreateTranslationsAttr()
     rotations = animation.CreateRotationsAttr()
     scales = animation.CreateScalesAttr()
