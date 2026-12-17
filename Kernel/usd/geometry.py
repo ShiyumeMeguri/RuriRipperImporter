@@ -113,7 +113,7 @@ def blend_shapes(stage, geom, morphs, names):
         if len(morph.normals) == len(morph.positions) and len(morph.normals):
             shape.CreateNormalOffsetsAttr(Vt.Vec3fArray.FromNumpy(_floats(morph.normals).reshape(-1, 3)))
         prim = shape.GetPrim()
-        prim.CreateAttribute("ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(morph.name)
+        prim.CreateAttribute("Ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(morph.name)
         tokens.append(name)
         targets.append(shape.GetPath())
     binding.CreateBlendShapesAttr(Vt.TokenArray(tokens))

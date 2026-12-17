@@ -4,7 +4,7 @@ A volume on a node of the scene is a child prim of that node's prim. A volume on
 root, placed where the joint's rest puts it and naming the joint it follows, because a joint is not a prim to hang it
 under. A box, sphere or capsule is the core schema of that shape; a mesh collider refers to the piece that draws the same
 mesh, or to a piece of its own where nothing draws it. Whatever shape a prim has it is a guide: what states the volume is
-its ``ruri:collider:`` attributes, in the source's own meaning and the layer's basis, and a reader that cares for the
+its ``Ruri:Collider:`` attributes, in the source's own meaning and the layer's basis, and a reader that cares for the
 volume reads those and never the geometry.
 """
 
@@ -25,7 +25,7 @@ _AXES = ("X", "Y", "Z")
 
 
 def _state(prim, name, kind, value):
-    prim.CreateAttribute("ruri:collider:" + name, kind, custom=True).Set(value)
+    prim.CreateAttribute("Ruri:Collider:" + name, kind, custom=True).Set(value)
 
 
 def _vector(values):
@@ -46,9 +46,9 @@ def author(stage, layer_path, parent_path, collider, names, piece=None, frame=No
            layer=None):
     """The volume ``collider`` as a child of the prim at ``parent_path``. A mesh collider needs the ``piece`` that holds
     its mesh; one on a joint (``frame`` and ``joint`` given) is not written. ``active`` is, for a volume on a joint, whether
-    the object it sits on is active as far as the rig goes, and is stated as ``ruri:activeSelf`` -- the prim stands for that
+    the object it sits on is active as far as the rig goes, and is stated as ``Ruri:activeSelf`` -- the prim stands for that
     object, and the joints between it and the rig's root are not prims to carry the state down. For the same reason the object's
-    own ``layer`` and ``tag`` (unless it is the default) are stated on the prim as ``ruri:layer`` and ``ruri:tag``, the way a
+    own ``layer`` and ``tag`` (unless it is the default) are stated on the prim as ``Ruri:layer`` and ``Ruri:tag``, the way a
     node of the scene states them; a volume on a node of the scene has them on the node's prim. Returns whether anything was
     written."""
     path = parent_path.AppendChild(names.claim(str(parent_path), JOINT_NAME if joint else NAME))
@@ -85,11 +85,11 @@ def author(stage, layer_path, parent_path, collider, names, piece=None, frame=No
     if joint:
         _state(prim, "joint", Sdf.ValueTypeNames.Token, joint)
     if active is not None:
-        prim.CreateAttribute("ruri:activeSelf", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(active))
+        prim.CreateAttribute("Ruri:activeSelf", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(active))
     if layer is not None:
-        prim.CreateAttribute("ruri:layer", Sdf.ValueTypeNames.Int, custom=True).Set(int(layer))
+        prim.CreateAttribute("Ruri:layer", Sdf.ValueTypeNames.Int, custom=True).Set(int(layer))
     if tag and tag != sources.UNTAGGED:
-        prim.CreateAttribute("ruri:tag", Sdf.ValueTypeNames.String, custom=True).Set(tag)
+        prim.CreateAttribute("Ruri:tag", Sdf.ValueTypeNames.String, custom=True).Set(tag)
     if collider.material:
         _state(prim, "material", Sdf.ValueTypeNames.Token, collider.material)
     if collider.kind == "mesh":

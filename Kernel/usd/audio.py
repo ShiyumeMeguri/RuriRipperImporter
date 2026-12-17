@@ -1,7 +1,7 @@
 """An audio clip as one layer and one Ogg Vorbis file.
 
 The statement hands a clip over as a standard Ogg Vorbis file and the facts its sound bank states about it. The layer is a
-record of those facts (``records``: ``ruri:`` attributes of basic types on one prim, ``ruri:audioFile`` naming the file); the
+record of those facts (``records``: ``Ruri:`` attributes of basic types on one prim, ``Ruri:audioFile`` naming the file); the
 file sits in the layer's folder under the layer's own name, and it is the one file both formats of the layer refer to.
 """
 

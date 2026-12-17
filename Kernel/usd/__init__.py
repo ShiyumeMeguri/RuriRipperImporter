@@ -12,7 +12,7 @@ refer to each other.
 ``statics``    the layer of one mesh with the materials it is drawn with
 ``characters`` the layer of one rig: its skeleton, its skinned meshes, their blend shapes
 ``geometry``   a mesh, a skin and a blend shape as USD prims
-``records``    a controller or any other record the source states about one asset, as the prims and ``ruri:`` attributes
+``records``    a controller or any other record the source states about one asset, as the prims and ``Ruri:`` attributes
                of one layer
 ``cinemachine`` the components of the camera package a scene's nodes carry, as records under those nodes of the scene layer
 ``attachments`` what the joints of a rig carry besides being joints (a camera, components of the camera package, a light), as
@@ -25,7 +25,7 @@ refer to each other.
 ``transforms`` a node's local transform as xform ops and as matrices
 
 Only USD's core schemas are used (Xform, Mesh, GeomSubset, Material, Shader, Skeleton, SkelAnimation,
-BlendShape, Scope); everything else the source says is a ``ruri:`` attribute of a basic type.
+BlendShape, Scope); everything else the source says is a ``Ruri:`` attribute of a basic type.
 
 The USD bindings are imported by the modules that need them and by nothing above, so a host
 without them loses this package and nothing else.

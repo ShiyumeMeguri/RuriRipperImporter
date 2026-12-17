@@ -3,7 +3,7 @@
 What a layer says of a material is two things apart. The preview surface is the part any USD
 reader can show: the base colour, as a texture times a tint or as a constant, and the opacity the
 material blends or clips with. Everything the source says about it -- the shader it names, the
-family that shader maps to, every number, vector, keyword and texture it carries -- is ``ruri:``
+family that shader maps to, every number, vector, keyword and texture it carries -- is ``Ruri:``
 attributes of basic types on the material prim, so a reader that knows the source's shaders loses
 nothing by there being a preview.
 """
@@ -184,37 +184,37 @@ def _preview(stage, material_path, stated, base_file, texture):
 
 
 def _source(prim, stated, families, place, named=()):
-    """Everything the source states about the material, as ``ruri:`` attributes of basic types. A texture slot the host names
+    """Everything the source states about the material, as ``Ruri:`` attributes of basic types. A texture slot the host names
     (``named``) is always said: with the file where the source has a texture there, with an empty path where it has none; a texture
     the source has in a slot nobody named and that was not written is not said at all."""
-    _text(prim, "ruri:sourceName", stated.name)
-    _text(prim, "ruri:sourceKey", stated.key)
-    _text(prim, "ruri:sourceShader", stated.shader_name)
-    _text(prim, "ruri:family", family_of(stated.shader_name, families))
+    _text(prim, "Ruri:sourceName", stated.name)
+    _text(prim, "Ruri:sourceKey", stated.key)
+    _text(prim, "Ruri:sourceShader", stated.shader_name)
+    _text(prim, "Ruri:family", family_of(stated.shader_name, families))
     if stated.keywords:
-        prim.CreateAttribute("ruri:keywords", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+        prim.CreateAttribute("Ruri:keywords", Sdf.ValueTypeNames.StringArray, custom=True).Set(
             Vt.StringArray(list(stated.keywords)))
     if stated.disabled_passes:
-        prim.CreateAttribute("ruri:disabledPasses", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+        prim.CreateAttribute("Ruri:disabledPasses", Sdf.ValueTypeNames.StringArray, custom=True).Set(
             Vt.StringArray(list(stated.disabled_passes)))
     for name, value in sorted(stated.floats.items()):
-        prim.CreateAttribute("ruri:properties:" + identifier(name), Sdf.ValueTypeNames.Float, custom=True).Set(
+        prim.CreateAttribute("Ruri:Properties:" + identifier(name), Sdf.ValueTypeNames.Float, custom=True).Set(
             float(value))
     for name, value in sorted(stated.colors.items()):
-        prim.CreateAttribute("ruri:properties:" + identifier(name), Sdf.ValueTypeNames.FloatArray, custom=True).Set(
+        prim.CreateAttribute("Ruri:Properties:" + identifier(name), Sdf.ValueTypeNames.FloatArray, custom=True).Set(
             Vt.FloatArray([float(component) for component in value]))
     for name, key in sorted(stated.textures.items()):
         file = place(key) if key else ""
         if file:
-            prim.CreateAttribute("ruri:properties:" + identifier(name), Sdf.ValueTypeNames.Asset, custom=True).Set(
+            prim.CreateAttribute("Ruri:Properties:" + identifier(name), Sdf.ValueTypeNames.Asset, custom=True).Set(
                 Sdf.AssetPath(file))
         tiling = stated.texture_st.get(name)
         if tiling is not None:
-            prim.CreateAttribute("ruri:properties:" + identifier(name) + "_ST", Sdf.ValueTypeNames.FloatArray,
+            prim.CreateAttribute("Ruri:Properties:" + identifier(name) + "_ST", Sdf.ValueTypeNames.FloatArray,
                                  custom=True).Set(Vt.FloatArray([float(component) for component in tiling]))
     for name in sorted(named):
         if not stated.textures.get(name):
-            prim.CreateAttribute("ruri:properties:" + identifier(name), Sdf.ValueTypeNames.Asset, custom=True).Set(
+            prim.CreateAttribute("Ruri:Properties:" + identifier(name), Sdf.ValueTypeNames.Asset, custom=True).Set(
                 Sdf.AssetPath(""))
 
 

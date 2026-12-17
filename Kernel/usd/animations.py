@@ -147,7 +147,7 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
     stage, animation = _define(layer_path, description, name, clip, rate, frames, duration)
     joints = sorted(moved)
     animation.CreateJointsAttr(Vt.TokenArray([rig.tokens[joint] for joint in joints]))
-    animation.GetPrim().CreateAttribute("ruri:jointSourcePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+    animation.GetPrim().CreateAttribute("Ruri:jointSourcePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
         Vt.StringArray([rig.sources[joint] for joint in joints]))
     translations = animation.CreateTranslationsAttr()
     rotations = animation.CreateRotationsAttr()
@@ -207,10 +207,10 @@ def _define(layer_path, description, name, clip, rate, frames, duration):
     animation = UsdSkel.Animation.Define(stage, "/" + identifier(name))
     stage.SetDefaultPrim(animation.GetPrim())
     prim = animation.GetPrim()
-    prim.CreateAttribute("ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(clip.name)
-    prim.CreateAttribute("ruri:sourceKey", Sdf.ValueTypeNames.String, custom=True).Set(clip.key)
-    prim.CreateAttribute("ruri:clipLoop", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(clip.loop))
-    prim.CreateAttribute("ruri:clipDuration", Sdf.ValueTypeNames.Double, custom=True).Set(float(duration))
+    prim.CreateAttribute("Ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(clip.name)
+    prim.CreateAttribute("Ruri:sourceKey", Sdf.ValueTypeNames.String, custom=True).Set(clip.key)
+    prim.CreateAttribute("Ruri:clipLoop", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(clip.loop))
+    prim.CreateAttribute("Ruri:clipDuration", Sdf.ValueTypeNames.Double, custom=True).Set(float(duration))
     return stage, animation
 
 
@@ -233,9 +233,9 @@ def _write_shapes(animation, shapes, frames):
     keys = list(shapes)
     tokens = [names.claim("shapes", identifier(shape)) for _path, shape in keys]
     animation.CreateBlendShapesAttr(Vt.TokenArray(tokens))
-    animation.GetPrim().CreateAttribute("ruri:blendShapePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+    animation.GetPrim().CreateAttribute("Ruri:blendShapePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
         Vt.StringArray([path for path, _shape in keys]))
-    animation.GetPrim().CreateAttribute("ruri:blendShapeSourceNames", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+    animation.GetPrim().CreateAttribute("Ruri:blendShapeSourceNames", Sdf.ValueTypeNames.StringArray, custom=True).Set(
         Vt.StringArray([shape for _path, shape in keys]))
     weights = animation.CreateBlendShapeWeightsAttr()
     stacked = np.stack([shapes[key] for key in keys], axis=1)
@@ -348,7 +348,7 @@ def write_events(stage, prim, events):
 def author_carrier(layer_path, name, clip):
     """Write ``clip`` once, on no rig, for a clip that no rig could place anything of: what it says without a skeleton --
     its identity, loop flag, length, blend shape curves with the renderer paths it authored them against, and its curves as the
-    property curves they are (a transform curve as one scalar curve per axis) -- and, as ``ruri:unplaced``, how many curves it has
+    property curves they are (a transform curve as one scalar curve per axis) -- and, as ``Ruri:unplaced``, how many curves it has
     that this layer cannot carry (``kind=count``). A clip with no curves at all is a pose of nothing and still has an identity a
     controller refers to."""
     rate, duration, times = _sampling(clip)
@@ -371,7 +371,7 @@ def author_carrier(layer_path, name, clip):
         unplaced["property:engine"] = unmapped
     events = write_events(stage, prim, clip.events)
     if unplaced:
-        prim.CreateAttribute("ruri:unplaced", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+        prim.CreateAttribute("Ruri:unplaced", Sdf.ValueTypeNames.StringArray, custom=True).Set(
             Vt.StringArray(["{0}={1}".format(reason, unplaced[reason]) for reason in sorted(unplaced)]))
     stage.GetRootLayer().Save()
     return {"written": True, "unplaced": unplaced, "joints": 0, "frames": frames, "blend_shapes": len(shapes), "rate": rate,

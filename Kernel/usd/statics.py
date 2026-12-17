@@ -34,8 +34,8 @@ def author(layer_path, name, mesh, material_keys, statement, textures, families,
     stage.SetDefaultPrim(root.GetPrim())
     names.claim(str(root.GetPath()), materials.SCOPE)
     prim = root.GetPrim()
-    prim.CreateAttribute("ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(mesh.name)
-    prim.CreateAttribute("ruri:sourceKey", Sdf.ValueTypeNames.String, custom=True).Set(mesh.key)
+    prim.CreateAttribute("Ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(mesh.name)
+    prim.CreateAttribute("Ruri:sourceKey", Sdf.ValueTypeNames.String, custom=True).Set(mesh.key)
     made = {}
     slot_materials = []
     folder = None

@@ -1,14 +1,14 @@
 """A record -- the nested objects, lists and scalars a source states about one asset -- as one USD layer.
 
 USD has no schema for a controller or a timeline, and this package does not make one up: a record is cut into prims
-that carry nothing but ``ruri:`` attributes of basic types, the way every other thing the source says is carried.
+that carry nothing but ``Ruri:`` attributes of basic types, the way every other thing the source says is carried.
 Five rules are the whole format, and ``Ruri.Scenes.Editor``'s record reader (``UsdRecordTreeReader``) is their inverse:
 
-* a scalar member (bool, int, float, str) is the attribute ``ruri:<member>``; an int and a float are different
+* a scalar member (bool, int, float, str) is the attribute ``Ruri:<member>``; an int and a float are different
   attribute types and are read back as the different kinds they are;
 * a list of scalars is the array attribute of the same name (an empty list is not written: absent means empty);
 * an object member is a child ``Scope`` prim of the member's name;
-* a list of objects is a child ``Scope`` of the member's name, marked by its ``ruri:list:count`` attribute (the number of
+* a list of objects is a child ``Scope`` of the member's name, marked by its ``Ruri:List:count`` attribute (the number of
   elements), holding one ``Scope`` per element, named ``i0``, ``i1``...: the marker is what tells a list from an object
   whose members happen to be named like elements, and a member name never holds a colon, so it cannot be one;
 * ``None`` is not written: absent means none.
@@ -24,7 +24,7 @@ from .. import statement as kernel_statement
 from . import stages
 from .names import identifier
 
-LIST_COUNT = "ruri:list:count"
+LIST_COUNT = "Ruri:List:count"
 _INT32_LIMIT = 2 ** 31
 _SCALAR_TYPES = {bool: (Sdf.ValueTypeNames.Bool, Sdf.ValueTypeNames.BoolArray, Vt.BoolArray),
                  float: (Sdf.ValueTypeNames.Double, Sdf.ValueTypeNames.DoubleArray, Vt.DoubleArray),
@@ -69,7 +69,7 @@ def _write_list(stage, prim, key, values, counts, path):
         raise ValueError("{0}/{1} mixes kinds in one list: {2}.".format(path, key, sorted(kind.__name__ for kind in kinds)))
     kind = kinds.pop()
     _scalar, array_type, array_class = _scalar_type(kind, values)
-    prim.CreateAttribute("ruri:" + key, array_type, custom=True).Set(array_class(list(values)))
+    prim.CreateAttribute("Ruri:" + key, array_type, custom=True).Set(array_class(list(values)))
     counts["attributes"] += 1
 
 
@@ -86,7 +86,7 @@ def _write_object(stage, prim, mapping, counts, path):
         else:
             kind = _kind(value)
             scalar_type, _array, _class = _scalar_type(kind, [value])
-            prim.CreateAttribute("ruri:" + key, scalar_type, custom=True).Set(value)
+            prim.CreateAttribute("Ruri:" + key, scalar_type, custom=True).Set(value)
             counts["attributes"] += 1
 
 

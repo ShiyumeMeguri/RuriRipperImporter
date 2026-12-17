@@ -1,7 +1,7 @@
 """A render texture asset as one record layer.
 
 The statement hands a render texture over as the descriptor the source serializes. The layer is a record of those facts
-(``records``: ``ruri:`` attributes of basic types on one prim); a camera or an image that targets the texture states the
+(``records``: ``Ruri:`` attributes of basic types on one prim); a camera or an image that targets the texture states the
 texture's key, and the reader of the layer builds the texture from the descriptor.
 """
 
