@@ -11,10 +11,10 @@ from __future__ import annotations
 from . import records
 
 #: The members of the record of the layer.
-SOURCE_KEY = "sourceKey"
-SOURCE_NAME = "sourceName"
-COMPONENTS = "components"
-ASSETS = "assets"
+SOURCE_KEY = "SourceKey"
+SOURCE_NAME = "SourceName"
+COMPONENTS = "Components"
+ASSETS = "Assets"
 
 #: The kinds of row the statement states.
 COMPONENT = "component"

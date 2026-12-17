@@ -187,15 +187,15 @@ def _source(prim, stated, families, place, named=()):
     """Everything the source states about the material, as ``Ruri:`` attributes of basic types. A texture slot the host names
     (``named``) is always said: with the file where the source has a texture there, with an empty path where it has none; a texture
     the source has in a slot nobody named and that was not written is not said at all."""
-    _text(prim, "Ruri:sourceName", stated.name)
-    _text(prim, "Ruri:sourceKey", stated.key)
-    _text(prim, "Ruri:sourceShader", stated.shader_name)
-    _text(prim, "Ruri:family", family_of(stated.shader_name, families))
+    _text(prim, "Ruri:SourceName", stated.name)
+    _text(prim, "Ruri:SourceKey", stated.key)
+    _text(prim, "Ruri:SourceShader", stated.shader_name)
+    _text(prim, "Ruri:Family", family_of(stated.shader_name, families))
     if stated.keywords:
-        prim.CreateAttribute("Ruri:keywords", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+        prim.CreateAttribute("Ruri:Keywords", Sdf.ValueTypeNames.StringArray, custom=True).Set(
             Vt.StringArray(list(stated.keywords)))
     if stated.disabled_passes:
-        prim.CreateAttribute("Ruri:disabledPasses", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+        prim.CreateAttribute("Ruri:DisabledPasses", Sdf.ValueTypeNames.StringArray, custom=True).Set(
             Vt.StringArray(list(stated.disabled_passes)))
     for name, value in sorted(stated.floats.items()):
         prim.CreateAttribute("Ruri:Properties:" + identifier(name), Sdf.ValueTypeNames.Float, custom=True).Set(

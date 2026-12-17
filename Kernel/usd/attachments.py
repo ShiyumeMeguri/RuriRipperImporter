@@ -2,8 +2,8 @@
 
 Every node below a rig's root is a joint of its skeleton, and a joint is not a prim to hang a state under, so what a joint
 carries that the rig's layer would otherwise lose is stated the way a volume on a joint is (``colliders``): as a child prim
-of the rig's root that names the joint it follows (``Ruri:joint``) and says whether the object it sits on is active as far
-as the rig goes (``Ruri:activeSelf``, the object and every object between it and the root).
+of the rig's root that names the joint it follows (``Ruri:Joint``) and says whether the object it sits on is active as far
+as the rig goes (``Ruri:ActiveSelf``, the object and every object between it and the root).
 
 A joint that carries a camera or any component of the camera package is a ``JointCinemachine`` prim: the camera's own
 state as ``Ruri:Camera:`` attributes, and the components in the same ``Cinemachine`` scope a node of the scene has them in.
@@ -62,8 +62,8 @@ def find(rig, hierarchy, components):
 
 
 def _joint(prim, token, active):
-    prim.CreateAttribute("Ruri:joint", Sdf.ValueTypeNames.Token, custom=True).Set(token)
-    prim.CreateAttribute("Ruri:activeSelf", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(active))
+    prim.CreateAttribute("Ruri:Joint", Sdf.ValueTypeNames.Token, custom=True).Set(token)
+    prim.CreateAttribute("Ruri:ActiveSelf", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(active))
 
 
 def author(stage, root_path, rig, carried, hierarchy, names, counts=None):
@@ -76,7 +76,7 @@ def author(stage, root_path, rig, carried, hierarchy, names, counts=None):
     if carried.components or node.camera is not None:
         holder = stage.DefinePrim(root_path.AppendChild(names.claim(str(root_path), CAMERA_NAME)), "Scope")
         _joint(holder, token, carried.active)
-        holder.CreateAttribute("Ruri:layer", Sdf.ValueTypeNames.Int, custom=True).Set(int(node.layer))
+        holder.CreateAttribute("Ruri:Layer", Sdf.ValueTypeNames.Int, custom=True).Set(int(node.layer))
         if node.camera is not None:
             sources.camera(holder, node)
         if carried.components:

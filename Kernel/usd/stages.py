@@ -11,7 +11,7 @@ import os
 
 from pxr import Usd, UsdGeom
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def create(path, basis, description):
@@ -21,6 +21,6 @@ def create(path, basis, description):
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
     layer = stage.GetRootLayer()
-    layer.customLayerData = {"Ruri:basis": basis, "Ruri:schemaVersion": SCHEMA_VERSION}
+    layer.customLayerData = {"Ruri:Basis": basis, "Ruri:SchemaVersion": SCHEMA_VERSION}
     layer.documentation = description
     return stage

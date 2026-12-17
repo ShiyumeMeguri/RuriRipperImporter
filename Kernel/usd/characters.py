@@ -131,16 +131,16 @@ def author(layer_path, name, rig, parts, hierarchy, statement, textures, familie
     skeleton.CreateJointsAttr(Vt.TokenArray(rig.tokens))
     skeleton.CreateBindTransformsAttr(Vt.Matrix4dArray([to_usd(matrix) for matrix in rig.bind]))
     skeleton.CreateRestTransformsAttr(Vt.Matrix4dArray([to_usd(matrix) for matrix in rig.rest]))
-    skeleton.GetPrim().CreateAttribute("Ruri:jointSourcePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+    skeleton.GetPrim().CreateAttribute("Ruri:JointSourcePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
         Vt.StringArray(rig.sources))
     # Each joint's own activeSelf, in the order of the joints and without the ancestors' states folded in: a joint is not a
     # prim to carry it, and an object the prefab leaves inactive (a canvas, a pivot) is inactive when the rig is placed.
-    skeleton.GetPrim().CreateAttribute("Ruri:jointActiveSelf", Sdf.ValueTypeNames.BoolArray, custom=True).Set(
+    skeleton.GetPrim().CreateAttribute("Ruri:JointActiveSelf", Sdf.ValueTypeNames.BoolArray, custom=True).Set(
         Vt.BoolArray(rig.active))
     root_node = hierarchy.nodes[rig.root]
-    root.GetPrim().CreateAttribute("Ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(root_node.name)
+    root.GetPrim().CreateAttribute("Ruri:SourceName", Sdf.ValueTypeNames.String, custom=True).Set(root_node.name)
     if root_node.avatar:
-        root.GetPrim().CreateAttribute("Ruri:avatar", Sdf.ValueTypeNames.String, custom=True).Set(root_node.avatar)
+        root.GetPrim().CreateAttribute("Ruri:Avatar", Sdf.ValueTypeNames.String, custom=True).Set(root_node.avatar)
     scope_path = None
     made = {}
     for part in parts:

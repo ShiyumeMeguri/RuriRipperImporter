@@ -8,7 +8,7 @@ Five rules are the whole format, and ``Ruri.Scenes.Editor``'s record reader (``U
   attribute types and are read back as the different kinds they are;
 * a list of scalars is the array attribute of the same name (an empty list is not written: absent means empty);
 * an object member is a child ``Scope`` prim of the member's name;
-* a list of objects is a child ``Scope`` of the member's name, marked by its ``Ruri:List:count`` attribute (the number of
+* a list of objects is a child ``Scope`` of the member's name, marked by its ``Ruri:List:Count`` attribute (the number of
   elements), holding one ``Scope`` per element, named ``i0``, ``i1``...: the marker is what tells a list from an object
   whose members happen to be named like elements, and a member name never holds a colon, so it cannot be one;
 * ``None`` is not written: absent means none.
@@ -24,7 +24,7 @@ from .. import statement as kernel_statement
 from . import stages
 from .names import identifier
 
-LIST_COUNT = "Ruri:List:count"
+LIST_COUNT = "Ruri:List:Count"
 _INT32_LIMIT = 2 ** 31
 _SCALAR_TYPES = {bool: (Sdf.ValueTypeNames.Bool, Sdf.ValueTypeNames.BoolArray, Vt.BoolArray),
                  float: (Sdf.ValueTypeNames.Double, Sdf.ValueTypeNames.DoubleArray, Vt.DoubleArray),
@@ -101,10 +101,10 @@ def attach(stage, parent, name, record, counts):
 
 
 def author(layer_path, record, description):
-    """Write ``record`` (a dict) to ``layer_path``; the default prim is named after ``sourceName``. Returns the counts
+    """Write ``record`` (a dict) to ``layer_path``; the default prim is named after ``SourceName``. Returns the counts
     of prims and attributes written."""
     stage = stages.create(layer_path, kernel_statement.USD, description)
-    root = stage.DefinePrim("/" + identifier(record.get("sourceName") or "Record"), "Scope")
+    root = stage.DefinePrim("/" + identifier(record.get("SourceName") or "Record"), "Scope")
     stage.SetDefaultPrim(root)
     counts = {"prims": 1, "attributes": 0}
     _write_object(stage, root, record, counts, "")

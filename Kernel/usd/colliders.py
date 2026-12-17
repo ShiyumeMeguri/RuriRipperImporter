@@ -46,9 +46,9 @@ def author(stage, layer_path, parent_path, collider, names, piece=None, frame=No
            layer=None):
     """The volume ``collider`` as a child of the prim at ``parent_path``. A mesh collider needs the ``piece`` that holds
     its mesh; one on a joint (``frame`` and ``joint`` given) is not written. ``active`` is, for a volume on a joint, whether
-    the object it sits on is active as far as the rig goes, and is stated as ``Ruri:activeSelf`` -- the prim stands for that
+    the object it sits on is active as far as the rig goes, and is stated as ``Ruri:ActiveSelf`` -- the prim stands for that
     object, and the joints between it and the rig's root are not prims to carry the state down. For the same reason the object's
-    own ``layer`` and ``tag`` (unless it is the default) are stated on the prim as ``Ruri:layer`` and ``Ruri:tag``, the way a
+    own ``layer`` and ``tag`` (unless it is the default) are stated on the prim as ``Ruri:Layer`` and ``Ruri:Tag``, the way a
     node of the scene states them; a volume on a node of the scene has them on the node's prim. Returns whether anything was
     written."""
     path = parent_path.AppendChild(names.claim(str(parent_path), JOINT_NAME if joint else NAME))
@@ -78,30 +78,30 @@ def author(stage, layer_path, parent_path, collider, names, piece=None, frame=No
     else:
         raise ValueError("a collider of kind '{0}' is not one this writer knows.".format(collider.kind))
     UsdGeom.Imageable(prim).CreatePurposeAttr(UsdGeom.Tokens.guide)
-    _state(prim, "kind", Sdf.ValueTypeNames.Token, collider.kind)
-    _state(prim, "trigger", Sdf.ValueTypeNames.Bool, bool(collider.trigger))
-    _state(prim, "enabled", Sdf.ValueTypeNames.Bool, bool(collider.enabled))
-    _state(prim, "layer", Sdf.ValueTypeNames.Int, int(collider.layer))
+    _state(prim, "Kind", Sdf.ValueTypeNames.Token, collider.kind)
+    _state(prim, "Trigger", Sdf.ValueTypeNames.Bool, bool(collider.trigger))
+    _state(prim, "Enabled", Sdf.ValueTypeNames.Bool, bool(collider.enabled))
+    _state(prim, "Layer", Sdf.ValueTypeNames.Int, int(collider.layer))
     if joint:
-        _state(prim, "joint", Sdf.ValueTypeNames.Token, joint)
+        _state(prim, "Joint", Sdf.ValueTypeNames.Token, joint)
     if active is not None:
-        prim.CreateAttribute("Ruri:activeSelf", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(active))
+        prim.CreateAttribute("Ruri:ActiveSelf", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(active))
     if layer is not None:
-        prim.CreateAttribute("Ruri:layer", Sdf.ValueTypeNames.Int, custom=True).Set(int(layer))
+        prim.CreateAttribute("Ruri:Layer", Sdf.ValueTypeNames.Int, custom=True).Set(int(layer))
     if tag and tag != sources.UNTAGGED:
-        prim.CreateAttribute("Ruri:tag", Sdf.ValueTypeNames.String, custom=True).Set(tag)
+        prim.CreateAttribute("Ruri:Tag", Sdf.ValueTypeNames.String, custom=True).Set(tag)
     if collider.material:
-        _state(prim, "material", Sdf.ValueTypeNames.Token, collider.material)
+        _state(prim, "Material", Sdf.ValueTypeNames.Token, collider.material)
     if collider.kind == "mesh":
-        _state(prim, "convex", Sdf.ValueTypeNames.Bool, bool(collider.convex))
-        _state(prim, "mesh", Sdf.ValueTypeNames.Token, collider.mesh)
+        _state(prim, "Convex", Sdf.ValueTypeNames.Bool, bool(collider.convex))
+        _state(prim, "Mesh", Sdf.ValueTypeNames.Token, collider.mesh)
         return True
-    _state(prim, "center", Sdf.ValueTypeNames.Float3, _vector(collider.center))
+    _state(prim, "Center", Sdf.ValueTypeNames.Float3, _vector(collider.center))
     if collider.kind == "box":
-        _state(prim, "size", Sdf.ValueTypeNames.Float3, _vector(collider.size))
+        _state(prim, "Size", Sdf.ValueTypeNames.Float3, _vector(collider.size))
         return True
-    _state(prim, "radius", Sdf.ValueTypeNames.Float, float(collider.radius))
+    _state(prim, "Radius", Sdf.ValueTypeNames.Float, float(collider.radius))
     if collider.kind == "capsule":
-        _state(prim, "height", Sdf.ValueTypeNames.Float, float(collider.height))
-        _state(prim, "axis", Sdf.ValueTypeNames.Int, int(collider.axis))
+        _state(prim, "Height", Sdf.ValueTypeNames.Float, float(collider.height))
+        _state(prim, "Axis", Sdf.ValueTypeNames.Int, int(collider.axis))
     return True

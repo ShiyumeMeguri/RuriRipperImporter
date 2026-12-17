@@ -30,15 +30,15 @@ BLEND_SHAPE_UNIT = 100.0
 ANIMATOR_CLASS_ID = 95
 
 #: The child of a clip's prim that states the curves driving a property of a component or an object.
-PROPERTY_CURVES = "propertyCurves"
+PROPERTY_CURVES = "PropertyCurves"
 #: The child of a clip's prim that holds its named float curves (UE FFloatCurve, AnimCurveTypes.h:218): the Animator curves of the
 #: source, each by its binding attribute, the CRC32 of the name the game reads it by (UnitySource :6696301), and a display label.
-NAMED_CURVES = "curves"
+NAMED_CURVES = "Curves"
 #: The name AssetRipper gives an engine curve whose hash reverses to no field (AnimationClipConverter.cs:510): the hash is its attribute.
 HASHED_ATTRIBUTE = re.compile(r"^typetree_0x([0-9A-Fa-f]{1,8})_")
 
 #: The child of a clip's prim that states the animation events the source puts on the clip.
-EVENTS = "events"
+EVENTS = "Events"
 
 
 def _reflection():
@@ -147,7 +147,7 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
     stage, animation = _define(layer_path, description, name, clip, rate, frames, duration)
     joints = sorted(moved)
     animation.CreateJointsAttr(Vt.TokenArray([rig.tokens[joint] for joint in joints]))
-    animation.GetPrim().CreateAttribute("Ruri:jointSourcePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+    animation.GetPrim().CreateAttribute("Ruri:JointSourcePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
         Vt.StringArray([rig.sources[joint] for joint in joints]))
     translations = animation.CreateTranslationsAttr()
     rotations = animation.CreateRotationsAttr()
@@ -189,7 +189,7 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
     named = [_scalar_curve(channel, 0, _curve_identity(channel.attribute)) for channel in clip.of_kind("float")
              if channel.class_id == ANIMATOR_CLASS_ID and len(channel.times)]
     if named:
-        records.attach(stage, animation.GetPrim(), NAMED_CURVES, {"curves": named}, {"prims": 0, "attributes": 0})
+        records.attach(stage, animation.GetPrim(), NAMED_CURVES, {"Curves": named}, {"prims": 0, "attributes": 0})
     stage.GetRootLayer().Save()
     return {"written": True, "unplaced": unplaced, "joints": len(joints), "frames": frames, "blend_shapes": len(shapes),
             "named_curves": len(named),
@@ -207,10 +207,10 @@ def _define(layer_path, description, name, clip, rate, frames, duration):
     animation = UsdSkel.Animation.Define(stage, "/" + identifier(name))
     stage.SetDefaultPrim(animation.GetPrim())
     prim = animation.GetPrim()
-    prim.CreateAttribute("Ruri:sourceName", Sdf.ValueTypeNames.String, custom=True).Set(clip.name)
-    prim.CreateAttribute("Ruri:sourceKey", Sdf.ValueTypeNames.String, custom=True).Set(clip.key)
-    prim.CreateAttribute("Ruri:clipLoop", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(clip.loop))
-    prim.CreateAttribute("Ruri:clipDuration", Sdf.ValueTypeNames.Double, custom=True).Set(float(duration))
+    prim.CreateAttribute("Ruri:SourceName", Sdf.ValueTypeNames.String, custom=True).Set(clip.name)
+    prim.CreateAttribute("Ruri:SourceKey", Sdf.ValueTypeNames.String, custom=True).Set(clip.key)
+    prim.CreateAttribute("Ruri:ClipLoop", Sdf.ValueTypeNames.Bool, custom=True).Set(bool(clip.loop))
+    prim.CreateAttribute("Ruri:ClipDuration", Sdf.ValueTypeNames.Double, custom=True).Set(float(duration))
     return stage, animation
 
 
@@ -233,9 +233,9 @@ def _write_shapes(animation, shapes, frames):
     keys = list(shapes)
     tokens = [names.claim("shapes", identifier(shape)) for _path, shape in keys]
     animation.CreateBlendShapesAttr(Vt.TokenArray(tokens))
-    animation.GetPrim().CreateAttribute("Ruri:blendShapePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+    animation.GetPrim().CreateAttribute("Ruri:BlendShapePaths", Sdf.ValueTypeNames.StringArray, custom=True).Set(
         Vt.StringArray([path for path, _shape in keys]))
-    animation.GetPrim().CreateAttribute("Ruri:blendShapeSourceNames", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+    animation.GetPrim().CreateAttribute("Ruri:BlendShapeSourceNames", Sdf.ValueTypeNames.StringArray, custom=True).Set(
         Vt.StringArray([shape for _path, shape in keys]))
     weights = animation.CreateBlendShapeWeightsAttr()
     stacked = np.stack([shapes[key] for key in keys], axis=1)
@@ -257,28 +257,28 @@ def _curve_identity(attribute):
     placeholder carries, labelled in hex."""
     hashed = HASHED_ATTRIBUTE.match(attribute)
     value = int(hashed.group(1), 16) if hashed else zlib.crc32(attribute.encode("utf-8"))
-    return {"attribute": value, "name": "0x{0:08X}".format(value) if hashed else attribute}
+    return {"Attribute": value, "Name": "0x{0:08X}".format(value) if hashed else attribute}
 
 
 def _scalar_curve(channel, column, curve):
     """The keys of one axis of ``channel`` as the members of ``curve``: times, values and both tangents of a cubic Hermite curve,
     unsampled, each key's in weight, out weight and weighted mode, and the curve's pre and post wrap mode -- the source's own, or for
     a curve no clip held (it states none) the unweighted, clamped statement of ``UNHELD_*``, so that every curve states all of them."""
-    curve["preWrapMode"] = UNHELD_WRAP_MODE if channel.pre_wrap_mode is None else channel.pre_wrap_mode
-    curve["postWrapMode"] = UNHELD_WRAP_MODE if channel.post_wrap_mode is None else channel.post_wrap_mode
-    curve["times"] = [float(value) for value in channel.times]
-    curve["values"] = [float(value) for value in channel.values[:, column]]
-    curve["inSlopes"] = [float(value) for value in channel.in_slopes[:, column]]
-    curve["outSlopes"] = [float(value) for value in channel.out_slopes[:, column]]
+    curve["PreWrapMode"] = UNHELD_WRAP_MODE if channel.pre_wrap_mode is None else channel.pre_wrap_mode
+    curve["PostWrapMode"] = UNHELD_WRAP_MODE if channel.post_wrap_mode is None else channel.post_wrap_mode
+    curve["Times"] = [float(value) for value in channel.times]
+    curve["Values"] = [float(value) for value in channel.values[:, column]]
+    curve["InSlopes"] = [float(value) for value in channel.in_slopes[:, column]]
+    curve["OutSlopes"] = [float(value) for value in channel.out_slopes[:, column]]
     if channel.in_weights is not None:
-        curve["inWeights"] = [float(value) for value in channel.in_weights[:, column]]
-        curve["outWeights"] = [float(value) for value in channel.out_weights[:, column]]
-        curve["weightedModes"] = [int(value) for value in channel.weighted_modes]
+        curve["InWeights"] = [float(value) for value in channel.in_weights[:, column]]
+        curve["OutWeights"] = [float(value) for value in channel.out_weights[:, column]]
+        curve["WeightedModes"] = [int(value) for value in channel.weighted_modes]
     else:
         keys = len(channel.times)
-        curve["inWeights"] = [UNHELD_WEIGHT] * keys
-        curve["outWeights"] = [UNHELD_WEIGHT] * keys
-        curve["weightedModes"] = [UNHELD_WEIGHTED_MODE] * keys
+        curve["InWeights"] = [UNHELD_WEIGHT] * keys
+        curve["OutWeights"] = [UNHELD_WEIGHT] * keys
+        curve["WeightedModes"] = [UNHELD_WEIGHTED_MODE] * keys
     return curve
 
 
@@ -295,12 +295,12 @@ def _transform_curves(channels):
             unmapped += 1
             continue
         for column, member in enumerate(channel.members):
-            curves.append(_scalar_curve(channel, column, {"component": channel.component, "path": channel.path, "member": member}))
+            curves.append(_scalar_curve(channel, column, {"Component": channel.component, "Path": channel.path, "Member": member}))
     return curves, unmapped
 
 
 def _write_property_curves(stage, animation, clip, loose=(), homes=()):
-    """The curves of ``clip`` that drive a property of a component or an object, as the child ``propertyCurves`` of the clip's
+    """The curves of ``clip`` that drive a property of a component or an object, as the child ``PropertyCurves`` of the clip's
     prim: the float curves, and the ``loose`` transform curves (the ones no joint takes). For each, the engine component it
     drives and the member of it, as the hook states them, the path of the object it sits on, the curve's pre and post wrap mode,
     and the keys exactly as the source holds them -- times, values and both tangents of a cubic Hermite curve, unsampled, and each
@@ -318,37 +318,37 @@ def _write_property_curves(stage, animation, clip, loose=(), homes=()):
             unmapped += 1
             continue
         for path in (homes if homes and not channel.path else [channel.path]):
-            curves.append(_scalar_curve(channel, 0, {"component": channel.component, "path": path, "member": channel.members[0]}))
+            curves.append(_scalar_curve(channel, 0, {"Component": channel.component, "Path": path, "Member": channel.members[0]}))
     transforms, transforms_unmapped = _transform_curves(loose)
     curves.extend(transforms)
     if curves:
-        records.attach(stage, animation.GetPrim(), PROPERTY_CURVES, {"curves": curves}, {"prims": 0, "attributes": 0})
+        records.attach(stage, animation.GetPrim(), PROPERTY_CURVES, {"Curves": curves}, {"prims": 0, "attributes": 0})
     return len(curves), len(transforms), unmapped + transforms_unmapped
 
 
 def write_events(stage, prim, events):
     """The animation ``events`` of a clip (``Clip.events``) as the child ``events`` of the clip's ``prim``: a list ``events`` of
-    objects, in the order the source holds them, each with ``time`` (seconds), ``functionName``, ``stringParameter``,
-    ``floatParameter``, ``intParameter``, ``messageOptions`` and, for an event that passes an object,
-    ``objectReferenceParameter`` (the asset reference the script records use). Returns how many there are."""
+    objects, in the order the source holds them, each with ``Time`` (seconds), ``FunctionName``, ``StringParameter``,
+    ``FloatParameter``, ``IntParameter``, ``MessageOptions`` and, for an event that passes an object,
+    ``ObjectReferenceParameter`` (the asset reference the script records use). Returns how many there are."""
     if not events:
         return 0
     listing = []
     for event in events:
-        item = {"time": float(event["time"]), "functionName": event["functionName"],
-                "stringParameter": event["stringParameter"], "floatParameter": float(event["floatParameter"]),
-                "intParameter": int(event["intParameter"]), "messageOptions": int(event["messageOptions"])}
+        item = {"Time": float(event["time"]), "FunctionName": event["functionName"],
+                "StringParameter": event["stringParameter"], "FloatParameter": float(event["floatParameter"]),
+                "IntParameter": int(event["intParameter"]), "MessageOptions": int(event["messageOptions"])}
         if event.get("objectReference"):
-            item["objectReferenceParameter"] = event["objectReference"]
+            item["ObjectReferenceParameter"] = event["objectReference"]
         listing.append(item)
-    records.attach(stage, prim, EVENTS, {"events": listing}, {"prims": 0, "attributes": 0})
+    records.attach(stage, prim, EVENTS, {"Events": listing}, {"prims": 0, "attributes": 0})
     return len(listing)
 
 
 def author_carrier(layer_path, name, clip):
     """Write ``clip`` once, on no rig, for a clip that no rig could place anything of: what it says without a skeleton --
     its identity, loop flag, length, blend shape curves with the renderer paths it authored them against, and its curves as the
-    property curves they are (a transform curve as one scalar curve per axis) -- and, as ``Ruri:unplaced``, how many curves it has
+    property curves they are (a transform curve as one scalar curve per axis) -- and, as ``Ruri:Unplaced``, how many curves it has
     that this layer cannot carry (``kind=count``). A clip with no curves at all is a pose of nothing and still has an identity a
     controller refers to."""
     rate, duration, times = _sampling(clip)
@@ -371,7 +371,7 @@ def author_carrier(layer_path, name, clip):
         unplaced["property:engine"] = unmapped
     events = write_events(stage, prim, clip.events)
     if unplaced:
-        prim.CreateAttribute("Ruri:unplaced", Sdf.ValueTypeNames.StringArray, custom=True).Set(
+        prim.CreateAttribute("Ruri:Unplaced", Sdf.ValueTypeNames.StringArray, custom=True).Set(
             Vt.StringArray(["{0}={1}".format(reason, unplaced[reason]) for reason in sorted(unplaced)]))
     stage.GetRootLayer().Save()
     return {"written": True, "unplaced": unplaced, "joints": 0, "frames": frames, "blend_shapes": len(shapes), "rate": rate,

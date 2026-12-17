@@ -854,7 +854,7 @@ class Animator:
     """An Animator component on a node: where it sits (the node's path), the controller it plays and the avatar it was
     built with, by key, empty when it has none. ``keep_controller_state`` is whether the controller keeps its state when
     the object is disabled and enabled again; false is the engine's default. ``path_ordinal`` is how many nodes of ``path``
-    come before the node the Animator sits on (a script record's ``pathOrdinal``), which tells apart the Animators of two
+    come before the node the Animator sits on (a script record's ``PathOrdinal``), which tells apart the Animators of two
     nodes that share a path. ``avatar_kind`` is what its avatar is, ``Humanoid`` or ``Generic`` (empty without an avatar),
     and ``human_scale`` the scale the engine's Animator.humanScale states: that of a humanoid avatar's human, 1 otherwise."""
 

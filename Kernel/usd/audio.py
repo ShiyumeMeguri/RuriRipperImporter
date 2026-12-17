@@ -1,7 +1,7 @@
 """An audio clip as one layer and one Ogg Vorbis file.
 
 The statement hands a clip over as a standard Ogg Vorbis file and the facts its sound bank states about it. The layer is a
-record of those facts (``records``: ``Ruri:`` attributes of basic types on one prim, ``Ruri:audioFile`` naming the file); the
+record of those facts (``records``: ``Ruri:`` attributes of basic types on one prim, ``Ruri:AudioFile`` naming the file); the
 file sits in the layer's folder under the layer's own name, and it is the one file both formats of the layer refer to.
 """
 
@@ -23,15 +23,15 @@ def file_name(layer_path):
 def record_of(clip, file):
     """What the layer of ``clip`` states, as the record ``records`` writes; ``file`` is the name of its Ogg file."""
     return {
-        "sourceKey": clip.key,
-        "sourceName": clip.name,
-        "audioChannels": clip.channels,
-        "audioFrequency": clip.frequency,
-        "audioSamples": clip.samples,
-        "audioDuration": clip.duration,
-        "audioSerializedLength": clip.serialized_length,
-        "audioFormat": clip.format,
-        "audioFile": file,
+        "SourceKey": clip.key,
+        "SourceName": clip.name,
+        "AudioChannels": clip.channels,
+        "AudioFrequency": clip.frequency,
+        "AudioSamples": clip.samples,
+        "AudioDuration": clip.duration,
+        "AudioSerializedLength": clip.serialized_length,
+        "AudioFormat": clip.format,
+        "AudioFile": file,
     }
 
 
