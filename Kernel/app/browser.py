@@ -1666,6 +1666,8 @@ def _export_usd(context, arguments):
     from ..usd import layout as usd_layout
     from ..usd import package as usd_package
 
+    from ..bridge import pythonnet_bridge
+    pythonnet_bridge.set_bin_dir(arguments["reader"])
     state = state_of(context)
     state.game_root = arguments["game_root"]
     state.cabmap_path = arguments["cabmap_path"]
@@ -1710,6 +1712,7 @@ EXPORT_USD = app_command.COMMANDS.define(
     internal=True, poll=_bridge_ready, steps=True, status_state=STATE, failure="Export USD failed",
     arguments=(app_state.Field("game_root", app_state.STRING, ""),
                app_state.Field("cabmap_path", app_state.STRING, ""),
+               app_state.Field("reader", app_state.STRING, ""),
                app_state.Field("seeds", app_state.STRING, ""),
                app_state.Field("performances", app_state.STRING, ""),
                app_state.Field("root", app_state.STRING, ""),

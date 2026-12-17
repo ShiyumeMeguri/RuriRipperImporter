@@ -28,6 +28,11 @@ ANIMATOR_CLASS_ID = 95
 
 #: The child of a clip's prim that states the curves driving a property of a component or an object.
 PROPERTY_CURVES = "propertyCurves"
+#: The child of a clip's prim that holds its named float curves (UE FFloatCurve, AnimCurveTypes.h:218): the Animator curves of the
+#: source, each by the name the game reads it by.
+NAMED_CURVES = "curves"
+#: The name AssetRipper gives an engine curve whose hash reverses to no field (AnimationClipConverter.cs:510): no name is known for it.
+HASHED_ATTRIBUTE_PREFIX = "typetree_0x"
 
 #: The child of a clip's prim that states the animation events the source puts on the clip.
 EVENTS = "events"
@@ -112,7 +117,7 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
     own_shapes = []
     for channel in clip.of_kind("float"):
         if not channel.attribute.startswith(BLEND_SHAPE_PREFIX):
-            if channel.class_id == ANIMATOR_CLASS_ID:
+            if channel.class_id == ANIMATOR_CLASS_ID and channel.attribute.startswith(HASHED_ATTRIBUTE_PREFIX):
                 unplaced["float:{0}".format(channel.class_id)] = unplaced.get("float:{0}".format(channel.class_id), 0) + 1
         elif channel.path in joint_of_source:
             shapes[(channel.path, channel.attribute[len(BLEND_SHAPE_PREFIX):])] = (
@@ -177,8 +182,13 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
     if unmapped:
         unplaced["property:engine"] = unmapped
     events = write_events(stage, animation.GetPrim(), clip.events)
+    named = [_scalar_curve(channel, 0, {"name": channel.attribute}) for channel in clip.of_kind("float")
+             if channel.class_id == ANIMATOR_CLASS_ID and not channel.attribute.startswith(HASHED_ATTRIBUTE_PREFIX) and len(channel.times)]
+    if named:
+        records.attach(stage, animation.GetPrim(), NAMED_CURVES, {"curves": named}, {"prims": 0, "attributes": 0})
     stage.GetRootLayer().Save()
     return {"written": True, "unplaced": unplaced, "joints": len(joints), "frames": frames, "blend_shapes": len(shapes),
+            "named_curves": len(named),
             "rate": rate, "property_curves": properties, "transform_curves": transforms, "events": events,
             "anchored_to_owners": len(own_transforms) + len(own_shapes)}
 
