@@ -19,6 +19,7 @@ import bpy
 
 from ...Kernel.app import layout as app_layout
 from ...Kernel.app import command as app_command
+from ...Kernel.app import loading
 from ...Kernel.app import state as app_state
 from ...Kernel import host as host_port
 from . import picture_view, rna, thumbnails
@@ -386,6 +387,22 @@ class _ArgumentSchema:
 #: module has to remember to register any of them.
 _GENERATED = []
 
+#: The name ``blender -c`` presses a command by: ``blender -c ruri <command id> key=value ...``, a key given twice
+#: being one argument of several lines (``Kernel.app.loading.seeds_in``).
+CLI_COMMAND = "ruri"
+_CLI = []
+
+
+def press(argv):
+    """Press the command ``argv`` names with the arguments that follow it, as the headless build presses every one
+    (the generated operator, driven inline without a window). The exit code is whether it finished."""
+    arguments = {}
+    for item in argv[1:]:
+        key, _, value = item.partition("=")
+        arguments[key] = arguments[key] + loading.SEED_LINES + value if key in arguments else value
+    module, _, name = argv[0].partition(".")
+    return 0 if "FINISHED" in getattr(getattr(bpy.ops, module), name)("EXEC_DEFAULT", **arguments) else 1
+
 
 def register():
     """Generate and register everything the descriptions name. Called after the game registry
@@ -399,9 +416,13 @@ def register():
     for made in generated:
         bpy.utils.register_class(made)
         _GENERATED.append(made)
+    _CLI.append(bpy.utils.register_cli_command(CLI_COMMAND, press))
 
 
 def unregister():
+    for handle in _CLI:
+        bpy.utils.unregister_cli_command(handle)
+    _CLI.clear()
     thumbnails.unregister()
     for made in reversed(_GENERATED):
         bpy.utils.unregister_class(made)

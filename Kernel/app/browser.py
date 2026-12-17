@@ -1659,6 +1659,53 @@ LOAD_CABMAP = app_command.COMMANDS.define(
     poll=_bridge_ready, steps=True, status_state=STATE, failure="Load cabmap failed")
 
 
+def _export_usd(context, arguments):
+    """Open an install, read the characters ``seeds`` name in the usd basis and write them with the clips
+    ``performances`` carry as the USD layer tree under ``root`` (``Kernel.usd.package.export``)."""
+    from .. import statement as kernel_statement
+    from ..usd import layout as usd_layout
+    from ..usd import package as usd_package
+
+    state = state_of(context)
+    state.game_root = arguments["game_root"]
+    state.cabmap_path = arguments["cabmap_path"]
+    yield from LOAD_CABMAP.run(context, {})
+    if cabmap_state.BRIDGE is None or not len(cabmap_state.ROWS):
+        raise RuntimeError("No install opened from {0} with {1}: {2}".format(
+            arguments["game_root"], arguments["cabmap_path"], state.status))
+    seeds = loading.seeds_in(arguments["seeds"])
+    clips = loading.seeds_in(arguments["performances"])
+
+    def write():
+        with kernel_statement.Statement.of(seeds, basis=kernel_statement.USD, colliders=True) as stated:
+            if not clips:
+                return usd_package.export(stated, arguments["scene"], arguments["root"], arguments["product"], (), usd_layout.BINARY)
+            with kernel_statement.Statement.of(clips, basis=kernel_statement.USD) as performed:
+                def perform(rig, root):
+                    avatar = next(stated.skeletons[stated.nodes[member].skeleton].avatar
+                                  for member in rig.members if stated.nodes[member].skeleton)
+                    return performed.clips(paths=[""] + rig.sources, avatar=avatar)
+
+                return usd_package.export(stated, arguments["scene"], arguments["root"], arguments["product"], (),
+                                          usd_layout.BINARY, performances=perform)
+
+    report = yield app_command.Read(write, 0.9)
+    _announce(context, "USD written: {0}".format(json.dumps(report, sort_keys=True)))
+
+
+EXPORT_USD = app_command.COMMANDS.define(
+    "ruri.export_usd", "Export USD", _export_usd,
+    description="Open an install and write the characters the seeds name, playing the clips the performances carry, as USD layers",
+    internal=True, poll=_bridge_ready, steps=True, status_state=STATE, failure="Export USD failed",
+    arguments=(app_state.Field("game_root", app_state.STRING, ""),
+               app_state.Field("cabmap_path", app_state.STRING, ""),
+               app_state.Field("seeds", app_state.STRING, ""),
+               app_state.Field("performances", app_state.STRING, ""),
+               app_state.Field("root", app_state.STRING, ""),
+               app_state.Field("product", app_state.STRING, ""),
+               app_state.Field("scene", app_state.STRING, "")))
+
+
 def _texture_roles_save(context, arguments):
     """Write every decided role into this game's texture role layer; materials built
 from now on resolve through it."""
