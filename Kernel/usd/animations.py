@@ -8,6 +8,9 @@ moves as time samples, each beside its source path as the skeleton states it. Jo
 
 from __future__ import annotations
 
+import re
+import zlib
+
 import numpy as np
 from pxr import Gf, Sdf, Usd, UsdSkel, Vt
 
@@ -29,10 +32,10 @@ ANIMATOR_CLASS_ID = 95
 #: The child of a clip's prim that states the curves driving a property of a component or an object.
 PROPERTY_CURVES = "propertyCurves"
 #: The child of a clip's prim that holds its named float curves (UE FFloatCurve, AnimCurveTypes.h:218): the Animator curves of the
-#: source, each by the name the game reads it by.
+#: source, each by its binding attribute, the CRC32 of the name the game reads it by (UnitySource :6696301), and a display label.
 NAMED_CURVES = "curves"
-#: The name AssetRipper gives an engine curve whose hash reverses to no field (AnimationClipConverter.cs:510): no name is known for it.
-HASHED_ATTRIBUTE_PREFIX = "typetree_0x"
+#: The name AssetRipper gives an engine curve whose hash reverses to no field (AnimationClipConverter.cs:510): the hash is its attribute.
+HASHED_ATTRIBUTE = re.compile(r"^typetree_0x([0-9A-Fa-f]{1,8})_")
 
 #: The child of a clip's prim that states the animation events the source puts on the clip.
 EVENTS = "events"
@@ -117,9 +120,8 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
     own_shapes = []
     for channel in clip.of_kind("float"):
         if not channel.attribute.startswith(BLEND_SHAPE_PREFIX):
-            if channel.class_id == ANIMATOR_CLASS_ID and channel.attribute.startswith(HASHED_ATTRIBUTE_PREFIX):
-                unplaced["float:{0}".format(channel.class_id)] = unplaced.get("float:{0}".format(channel.class_id), 0) + 1
-        elif channel.path in joint_of_source:
+            continue
+        if channel.path in joint_of_source:
             shapes[(channel.path, channel.attribute[len(BLEND_SHAPE_PREFIX):])] = (
                 channel.sample(times)[:, 0] / BLEND_SHAPE_UNIT)
         elif not channel.path and homes:
@@ -184,8 +186,8 @@ def author(layer_path, name, rig, hierarchy, clip, owners=()):
     if unmapped:
         unplaced["property:engine"] = unmapped
     events = write_events(stage, animation.GetPrim(), clip.events)
-    named = [_scalar_curve(channel, 0, {"name": channel.attribute}) for channel in clip.of_kind("float")
-             if channel.class_id == ANIMATOR_CLASS_ID and not channel.attribute.startswith(HASHED_ATTRIBUTE_PREFIX) and len(channel.times)]
+    named = [_scalar_curve(channel, 0, _curve_identity(channel.attribute)) for channel in clip.of_kind("float")
+             if channel.class_id == ANIMATOR_CLASS_ID and len(channel.times)]
     if named:
         records.attach(stage, animation.GetPrim(), NAMED_CURVES, {"curves": named}, {"prims": 0, "attributes": 0})
     stage.GetRootLayer().Save()
@@ -248,6 +250,14 @@ def _write_shapes(animation, shapes, frames):
 UNHELD_WEIGHT = float(np.float32(1.0 / 3.0))
 UNHELD_WEIGHTED_MODE = 0
 UNHELD_WRAP_MODE = 2
+
+
+def _curve_identity(attribute):
+    """The binding attribute of an Animator curve and its label: the CRC32 of the name a string table gives it, or the hash its
+    placeholder carries, labelled in hex."""
+    hashed = HASHED_ATTRIBUTE.match(attribute)
+    value = int(hashed.group(1), 16) if hashed else zlib.crc32(attribute.encode("utf-8"))
+    return {"attribute": value, "name": "0x{0:08X}".format(value) if hashed else attribute}
 
 
 def _scalar_curve(channel, column, curve):
