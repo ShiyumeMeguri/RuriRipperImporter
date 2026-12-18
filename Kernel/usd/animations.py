@@ -9,6 +9,7 @@ moves as time samples, each beside its source path as the skeleton states it. Jo
 from __future__ import annotations
 
 import re
+import types
 import zlib
 
 import numpy as np
@@ -282,10 +283,41 @@ def _scalar_curve(channel, column, curve):
     return curve
 
 
+def _in_stage(channel, matrix, vector_sign):
+    """``channel`` (a transform curve of the source's space) in the stage's, as the joints' curves are: the basis is a signed
+    permutation, so each stage axis is one source axis times a sign, and a cubic Hermite curve, linear in its values and tangents,
+    crosses it exactly by moving and scaling its columns. A position takes the sign, a quaternion's vector part the sign times the
+    sign a quaternion's vector part takes crossing the basis, an Euler angle the sign times the basis' determinant (a turn about an
+    axis crosses a reflection as the opposite turn), a scale none; a weight is a time ratio and only moves."""
+    sources = np.argmax(np.abs(matrix), axis=1)
+    signs = matrix[np.arange(3), sources]
+    if not np.allclose(np.abs(signs), 1.0) or sorted(sources) != [0, 1, 2]:
+        raise ValueError("the basis is not a signed permutation, a transform curve cannot cross it unsampled")
+    if channel.kind == "pos":
+        factors = signs
+    elif channel.kind == "rot":
+        factors = signs * vector_sign
+    elif channel.kind == "euler":
+        factors = signs * np.sign(np.linalg.det(matrix))
+    else:
+        factors = np.ones(3)
+    order = list(sources) + list(range(3, channel.values.shape[1]))
+    scale = np.concatenate([factors, np.ones(channel.values.shape[1] - 3)])
+    moved = types.SimpleNamespace(**{name: getattr(channel, name) for name in channel.__slots__})
+    moved.values = channel.values[:, order] * scale
+    moved.in_slopes = channel.in_slopes[:, order] * scale
+    moved.out_slopes = channel.out_slopes[:, order] * scale
+    if channel.in_weights is not None:
+        moved.in_weights = channel.in_weights[:, order]
+        moved.out_weights = channel.out_weights[:, order]
+    return moved
+
+
 def _transform_curves(channels):
     """The transform curves ``channels`` (each a vector across its axes) as one scalar curve per axis, driving the member of the
-    engine component the channel states for that axis, at the path the clip states, in the source's own space and units. Returns
-    ``(the curves, how many channels state no component)``."""
+    engine component the channel states for that axis, at the path the clip states, in the stage's space (as the joints' curves) and
+    the source's units. Returns ``(the curves, how many channels state no component)``."""
+    matrix, vector_sign = _reflection()
     curves = []
     unmapped = 0
     for channel in channels:
@@ -294,8 +326,9 @@ def _transform_curves(channels):
         if not channel.component:
             unmapped += 1
             continue
+        staged = _in_stage(channel, matrix, vector_sign)
         for column, member in enumerate(channel.members):
-            curves.append(_scalar_curve(channel, column, {"Component": channel.component, "Path": channel.path, "Member": member}))
+            curves.append(_scalar_curve(staged, column, {"Component": channel.component, "Path": channel.path, "Member": member}))
     return curves, unmapped
 
 
