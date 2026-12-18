@@ -46,7 +46,6 @@ NAMES = (
     '_MainColor',
     '_RMOTex',
     '_BlendTex',
-    '_MainTex',
     '_Specularmap',
     '_BaseMap',
     '_BumpMap',
@@ -114,7 +113,6 @@ def annotations(kit, stack):
     a['p_MainColor'] = bpy.props.FloatVectorProperty(name='Main Color', description='_MainColor', size=4, subtype='COLOR_GAMMA', min=0.0, max=1.0, default=(1.0, 1.0, 1.0, 0.85,), update=kit.writer(stack, '_MainColor'))
     a['p_RMOTex'] = bpy.props.PointerProperty(type=bpy.types.Image, name='RMO Map (RGB)', description='_RMOTex', update=kit.image_writer(stack, '_RMOTex'))
     a['p_BlendTex'] = bpy.props.PointerProperty(type=bpy.types.Image, name='Blend Tex', description='_BlendTex', update=kit.image_writer(stack, '_BlendTex'))
-    a['p_MainTex'] = bpy.props.PointerProperty(type=bpy.types.Image, name='MainTex', description='_MainTex', update=kit.image_writer(stack, '_MainTex'))
     a['p_Specularmap'] = bpy.props.PointerProperty(type=bpy.types.Image, name='Specular Map', description='_Specularmap', update=kit.image_writer(stack, '_Specularmap'))
     a['p_BaseMap'] = bpy.props.PointerProperty(type=bpy.types.Image, name='Albedo', description='_BaseMap', update=kit.image_writer(stack, '_BaseMap'))
     a['t_BaseMap'] = bpy.props.FloatVectorProperty(name='平铺', size=2, default=(1.0, 1.0), update=kit.st_writer(stack, '_BaseMap'))
@@ -129,7 +127,6 @@ def draw_EyeBlendAdd(kit, layout, material, p):
     root = layout
     g0 = kit.group(root, p, '基础', '基础', 0, None, True)
     if g0 is not None:
-        kit.texture(g0, p, 'p_MainTex', 'MainTex', None, None)
         kit.texture(g0, p, 'p_BaseMap', 'Albedo', 't_BaseMap', 'o_BaseMap')
         kit.texture(g0, p, 'p_BumpMap', 'Normal Map', None, None)
         kit.texture(g0, p, 'p_RMOSMap', 'RMOS Map (R=Rough G=Metal B=Occ A=Spec)', None, None)
@@ -161,7 +158,6 @@ def draw_EyeBlendMultiply(kit, layout, material, p):
     root = layout
     g0 = kit.group(root, p, '基础', '基础', 0, None, True)
     if g0 is not None:
-        kit.texture(g0, p, 'p_MainTex', 'MainTex', None, None)
         kit.texture(g0, p, 'p_BaseMap', 'Albedo', 't_BaseMap', 'o_BaseMap')
         kit.texture(g0, p, 'p_BumpMap', 'Normal Map', None, None)
         kit.texture(g0, p, 'p_RMOSMap', 'RMOS Map (R=Rough G=Metal B=Occ A=Spec)', None, None)
@@ -192,7 +188,6 @@ def draw_Eyes(kit, layout, material, p):
     root = layout
     g0 = kit.group(root, p, '基础', '基础', 0, None, True)
     if g0 is not None:
-        kit.texture(g0, p, 'p_MainTex', 'MainTex', None, None)
         kit.texture(g0, p, 'p_Specularmap', 'Specular Map', None, None)
         kit.texture(g0, p, 'p_BaseMap', 'Albedo', 't_BaseMap', 'o_BaseMap')
         kit.texture(g0, p, 'p_BumpMap', 'Normal Map', None, None)

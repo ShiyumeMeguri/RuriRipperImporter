@@ -1,6 +1,6 @@
 """Ruri Blender 材质栈运行时(生成物,勿手改)。
 
-本平台产物同批同 stamp(787e33151813616f):每个生成栈一个 <栈名>.blend(模板节点组库,codegen 期
+本平台产物同批同 stamp(587011eee3e3229a):每个生成栈一个 <栈名>.blend(模板节点组库,codegen 期
 headless 物化),外加包清单 RuriManifest.json(管线映射 pipeline + 全部栈清单 stacks;导入时把
 stacks 载入为 MANIFESTS,每条自带它的 blend 文件名与组名单),外加**全平台唯一的**本文件
 (平台 ruri_endfield 的包入口)—— 运行时。
@@ -476,9 +476,9 @@ class G:
         (EEVEE 先翻 T 再用翻过的 N 叉出 B;Cycles 用原样的基算完再整个取反),T 与 B 同乘 VFACE
         翻回原样,与 surface_normal 同一个口径。
 
-        w 取的是 **Unity 口径**,不是 Blender 口径:段图把 tangentWS 先换到 Unity 空间
+        w 取的是 **宿主口径**,不是 Blender 口径:段图把 tangentWS 先换到 宿主空间
         (WORLD→OBJECT 的 VectorTransform + Y/Z 对调)**再**做 cross(N,T)*w。那次换轴是反射
-        (det = -1),叉积随之反号 ⇒ w_unity = -w_blender。所以这里反解写 cross(T,N):
+        (det = -1),叉积随之反号 ⇒ w_host = -w_blender。所以这里反解写 cross(T,N):
         w = sign(dot(cross(T,N), B)) == -sign(dot(cross(N,T), B))。
         判据不是推导:在生成的段组里从 input_tangentWS 走一遍,第一跳就是那个
         WORLD→OBJECT 的 VectorTransform,第三跳 CombineXYZ 之后才 CROSS_PRODUCT。
@@ -569,7 +569,7 @@ def _linear_to_srgb(c):
 
 
 def _srgb_to_linear(c):
-    """Unity 上传材质 Color 属性时做的那一次线性化(GammaToLinearSpace 逐字:≥1 走 2.2 次幂,
+    """宿主上传材质 Color 属性时做的那一次线性化(GammaToLinearSpace 逐字:≥1 走 2.2 次幂,
     HDR 颜色的超一值域正靠这一支)。清单的 srgb_params 说哪些属性要过这里。"""
     c = float(c)
     if c <= 0.04045:
@@ -636,6 +636,14 @@ def _fix_two_channel_layout(real):
         print('[ruri-uber] {0} 通道布局检测失败: {1}'.format(real.name, exc), flush=True)
 
 
+def _image_nodes(tree, with_groups=False):
+    """树里图节点(with_groups 时连同组实例)的快照。换图与换采样器会在图节点的坐标口前拆建寻址子图(_address),边走
+    tree.nodes 边换,宿主的节点迭代器当场失效(pyrna_prop_collection_iter_next → NodeTree_nodes_next → rna_Node_refine
+    访问违例);图节点与组实例自己从不被拆,所以先取它们的快照再逐个换。"""
+    kinds = ('TEX_IMAGE', 'GROUP') if with_groups else ('TEX_IMAGE',)
+    return [node for node in tree.nodes if node.type in kinds]
+
+
 def _swap_image(node, real, images):
     # 色彩空间跟着占位图走(生成期按真源 .meta 定死);先比后写,见 _set_colorspace。
     non_color = node.image is not None and node.image.colorspace_settings.name == 'Non-Color'
@@ -691,36 +699,84 @@ def _own_sampler_state(image):
     return str(stated['wrap_u']), str(stated['wrap_v']), str(stated['filter']) == 'point'
 
 
-def _apply_own_sampler(node, image):
-    """片元图节点按绑定那张图自带的采样器设寻址与过滤。
+# 割点声明的扩展方式(生成期定死的三种)→ 两轴同一个的寻址词(OWN_SAMPLER_WRAPS 的词)。
+_DECLARED_WRAP = {'REPEAT': 'repeat', 'EXTEND': 'clamp', 'MIRROR': 'mirror'}
+# 图节点上的这一格:这枚节点兑现的是真源的显式 LOD 采样(SampleLevel,只取 0 级);值 = 它读纹素域尺寸的那枚节点的标签。
+LEVEL_ZERO_KEY = 'ruri_level_zero'
+# 寻址子图的节点上:它属于哪枚图节点(图节点的名字)。
+AXIS_ADDRESSING_KEY = 'ruri_axis_addressing'
+# 寻址子图里接坐标源的那一枚拆分节点:拆子图时从它找回原来的坐标源。
+ADDRESSING_ENTRY_KEY = 'ruri_addressing_entry'
+# 图节点上:坐标口前现有的寻址子图是照什么建的(空 = 没有子图);相同就不拆不建。
+ADDRESSING_STATE_KEY = 'ruri_addressing'
 
-    两轴相同且图节点有原生等价(repeat/clamp/mirror):原生扩展方式,线性与点采样都精确。
-    其余组合逐轴在坐标上做寻址,图节点重复寻址,与顶点腿 own_sampler_fetch 同一套折法:点采样不取 mip,与硬件逐纹素相同;
-    线性过滤在第 0 级也相同,缩小到粗 mip 时贴着钳制边那半个粗纹素会混进对边 —— 图节点两轴共用一个扩展方式,这是它给得出的
-    最近答案,特效贴图常有 U 重复 V 钳制这一组,拒绝就是整张材质编不出来。"""
+
+def _apply_own_sampler(node, image):
+    """图节点按 image 自带的采样器设寻址与过滤:image 是采样状态的来源(自带的是节点绑的那张,借来的是借出槽那张)。"""
     wrap_u, wrap_v, point = _own_sampler_state(image)
+    _apply_sampler(node, wrap_u, wrap_v, point, image)
+
+
+def _apply_sampler(node, wrap_u, wrap_v, point, image):
+    """一枚图节点兑现一个采样器(两轴寻址加过滤)。真源一次采样 = 宿主一枚图节点:宿主对每枚图节点各发一次取样
+    (node_shader_tex_image.cc 的 node_shader_gpu_tex_image 每枚节点 GPU_stack_link 一次 node_tex_image_linear),
+    同图同状态的节点只共用绑定(gpu_node_graph.cc 的 gpu_node_graph_add_texture),取样不合并 —— 所以一次采样绝不拆成几枚节点。
+
+    隐式形(吃屏幕导数选 mip):两轴相同且图节点有原生等价(repeat/clamp/mirror)走原生扩展方式,线性与点采样都精确;
+    其余组合逐轴在坐标上做寻址、图节点重复寻址,与顶点腿 own_sampler_fetch 同一套折法:点采样不取 mip,与硬件逐纹素相同;
+    线性过滤在第 0 级也相同,缩小到粗 mip 时贴着钳制边那半个粗纹素会混进对边 —— 图节点两轴共用一个扩展方式,这是它给得出的
+    最近答案,特效贴图常有 U 重复 V 钳制这一组,拒绝就是整张材质编不出来。
+
+    显式 LOD 形(节点带 LEVEL_ZERO_KEY,真源 SampleLevel(…, 0)):点采样的图节点本来就不带 mip(node_shader_tex_image.cc
+    只给非 Closest 的节点开 GPU_SAMPLER_FILTERING_MIPMAP,vk_sampler.cc 不开它就是 minLod = maxLod = 0),平面投影照隐式形的
+    寻址原样取;线性过滤走管状投影 —— 宿主唯一不带 mip 的线性取样(node_shader_tex_image.cc 的 SHD_PROJ_TUBE 关掉
+    GPU_SAMPLER_FILTERING_MIPMAP),一枚节点取到的就是 0 级那四个纹素的硬件双线性,与真源同一个硬件操作(见 _address)。
+    两轴都先折进图内,所以两轴寻址不同也精确;有一轴重复就让图节点重复寻址(接缝两侧是同一点,硬件接得上)。"""
     # 先比后写:宿主每写一次节点属性都把整棵树重算一遍,换图时这几格多半没变。
     interpolation = 'Closest' if point else 'Linear'
     if node.interpolation != interpolation:
         node.interpolation = interpolation
+    level_zero = node.get(LEVEL_ZERO_KEY) is not None and not point
+    if node.get(LEVEL_ZERO_KEY) is not None:
+        projection = 'TUBE' if level_zero else 'FLAT'
+        if node.projection != projection:
+            node.projection = projection
+    if level_zero:
+        extension = 'REPEAT' if 'repeat' in (wrap_u, wrap_v) else 'EXTEND'
+        if node.extension != extension:
+            node.extension = extension
+        _address(node, wrap_u, wrap_v, image, True)
+        return
     native = _NATIVE_EXTENSION.get(wrap_u) if wrap_u == wrap_v else None
     if native is not None:
         if node.extension != native:
             node.extension = native
-        _axis_addressing(node, None, None, image)
+        _address(node, None, None, image, False)
         return
     if node.extension != 'REPEAT':
         node.extension = 'REPEAT'
-    _axis_addressing(node, wrap_u, wrap_v, image)
+    _address(node, wrap_u, wrap_v, image, False)
 
 
-AXIS_ADDRESSING_KEY = 'ruri_axis_addressing'
+def _address(node, wrap_u, wrap_v, image, level_zero):
+    """图节点坐标口前的寻址子图。逐轴把坐标折进图内:重复原样(0 级取小数)、钳制夹到首末纹素中心、镜像按周期 2 折回再夹、
+    单次镜像取绝对值再夹(与顶点腿 own_sampler_fetch 逐式相同)。子图的节点都烙着图节点的名字,照什么建的记在图节点上:
+    状态没变不拆不建,变了整段拆掉重建;wrap_u 为 None = 只拆不建,把原来的坐标源接回去。
 
-
-def _axis_addressing(node, wrap_u, wrap_v, image):
-    """图节点坐标口前的逐轴寻址子图:重复原样、钳制夹到首末纹素中心、镜像按周期 2 折回再夹、
-    单次镜像取绝对值再夹(与顶点腿 own_sampler_fetch 逐式相同)。子图的节点都烙着图节点的名字,
-    换图时整段拆掉按新图的尺寸重建;wrap_u 为 None = 只拆不建,把原来的坐标源接回去。"""
+    0 级(level_zero):夹的界读这枚节点的纹素域尺寸节点(标签 = LEVEL_ZERO_KEY 的值,实例按绑的真图写,换图不必重建);
+    折好的 (u, v) 再编成管状投影的输入 —— 图节点先把输入 ×2-1,再取 u = (1 - atan(x, y)/π)/2、v = (z+1)/2
+    (gpu_shader_material_tex_image.bsl.hh 的 point_texco_remap_square 与 point_map_to_tube),所以 u 编成角
+    θ = π(1 - 2u) 的 ((sin θ + 1)/2, (cos θ + 1)/2),v 原样进 z;与组内关卡图的 0 级取点(生成期 LevelLinearAt)同一条式子。
+    钳过的 u 离开 0、1 至少半个纹素,θ 不碰 atan 的 ±π 割线;重复寻址碰到也无妨,两侧是同一点。
+    隐式形夹的界按 image(采样状态来源的那张图)的尺寸烙成常量,换图时按新图重建。"""
+    if wrap_u is None:
+        state = ''
+    elif level_zero:
+        state = 'level0|{0}|{1}'.format(wrap_u, wrap_v)
+    else:
+        state = 'mip|{0}|{1}|{2}x{3}'.format(wrap_u, wrap_v, image.size[0], image.size[1])
+    if (node.get(ADDRESSING_STATE_KEY) or '') == state:
+        return
     tree = node.id_data
     socket = node.inputs['Vector']
     source = socket.links[0].from_socket if socket.links else None
@@ -728,28 +784,29 @@ def _axis_addressing(node, wrap_u, wrap_v, image):
     if stale:
         source = None
         for one in stale:
-            if one.bl_idname == 'ShaderNodeSeparateXYZ' and one.inputs[0].links:
-                upstream = one.inputs[0].links[0].from_socket
-                if upstream.node.get(AXIS_ADDRESSING_KEY) != node.name:
-                    source = upstream
+            if one.get(ADDRESSING_ENTRY_KEY) and one.inputs[0].links:
+                source = one.inputs[0].links[0].from_socket
     for one in stale:
         tree.nodes.remove(one)
+    node[ADDRESSING_STATE_KEY] = state
     if wrap_u is None:
         # 没拆掉什么就什么都不接:原来的坐标源还在口上,重接一遍只是白让宿主重算整棵树。
         if stale and source is not None:
             tree.links.new(source, socket)
         return
 
+    # 图节点还在原点 = 整棵树还没摆(建图中,收尾由 G.layout 一次摆完):不逐个写位置,每写一次宿主都把整棵树重算一遍。
+    placed = tuple(node.location) != (0.0, 0.0)
+
     def made(kind):
         one = tree.nodes.new(kind)
         one[AXIS_ADDRESSING_KEY] = node.name
-        one.location = (node.location.x - 220.0, node.location.y)
+        if placed:
+            one.location = (node.location.x - 220.0, node.location.y)
         return one
 
-    def scalar(operation, a, b=None):
-        one = made('ShaderNodeMath')
-        one.operation = operation
-        for index, value in enumerate((a, b)):
+    def wired(one, operands):
+        for index, value in enumerate(operands):
             if value is None:
                 continue
             if isinstance(value, (int, float)):
@@ -758,27 +815,61 @@ def _axis_addressing(node, wrap_u, wrap_v, image):
                 tree.links.new(value, one.inputs[index])
         return one.outputs[0]
 
+    def scalar(operation, a, b=None, c=None):
+        one = made('ShaderNodeMath')
+        one.operation = operation
+        return wired(one, (a, b, c))
+
+    extents = []
+
+    def bounds(axis):
+        if not level_zero:
+            half = 0.5 / max(float(image.size[axis]), 1.0)
+            return half, 1.0 - half
+        if not extents:
+            label = node[LEVEL_ZERO_KEY]
+            size = next((one for one in tree.nodes
+                         if one.bl_idname == 'ShaderNodeCombineXYZ' and one.label == label), None)
+            if size is None:
+                raise RuntimeError('[ruri-uber] 图节点 {0} 的纹素域尺寸节点 {1} 不在树里:产物与清单脱节'.format(
+                    node.name, label))
+            split = made('ShaderNodeSeparateXYZ')
+            tree.links.new(size.outputs[0], split.inputs[0])
+            extents.append(split)
+        half = scalar('DIVIDE', 0.5, extents[0].outputs[axis])
+        return half, scalar('SUBTRACT', 1.0, half)
+
+    def folded(axis, coordinate, wrap):
+        if wrap == 'repeat':
+            return scalar('FRACT', coordinate) if level_zero else coordinate
+        if wrap == 'clamp':
+            inside = coordinate
+        elif wrap == 'mirror':
+            inside = scalar('SUBTRACT', 1.0, scalar('ABSOLUTE', scalar('SUBTRACT', scalar(
+                'MULTIPLY', scalar('FRACT', scalar('MULTIPLY', coordinate, 0.5)), 2.0), 1.0)))
+        elif wrap == 'mirroronce':
+            inside = scalar('ABSOLUTE', coordinate)
+        else:
+            raise RuntimeError('[ruri-uber] 图节点 {0} 的采样器陈述了未知的寻址 {1}'.format(node.name, wrap))
+        low, high = bounds(axis)
+        if level_zero:
+            return wired(made('ShaderNodeClamp'), (inside, low, high))
+        return scalar('MINIMUM', scalar('MAXIMUM', inside, low), high)
+
     if source is None:
         source = made('ShaderNodeTexCoord').outputs['UV']
     axes = made('ShaderNodeSeparateXYZ')
+    axes[ADDRESSING_ENTRY_KEY] = 1
     tree.links.new(source, axes.inputs[0])
+    u = folded(0, axes.outputs[0], wrap_u)
+    v = folded(1, axes.outputs[1], wrap_v)
     wrapped = made('ShaderNodeCombineXYZ')
-    for axis, wrap in enumerate((wrap_u, wrap_v)):
-        coordinate = axes.outputs[axis]
-        half = 0.5 / max(float(image.size[axis]), 1.0)
-        if wrap == 'repeat':
-            result = coordinate
-        elif wrap == 'clamp':
-            result = scalar('MINIMUM', scalar('MAXIMUM', coordinate, half), 1.0 - half)
-        elif wrap == 'mirror':
-            folded = scalar('SUBTRACT', 1.0, scalar('ABSOLUTE', scalar('SUBTRACT', scalar(
-                'MULTIPLY', scalar('FRACT', scalar('MULTIPLY', coordinate, 0.5)), 2.0), 1.0)))
-            result = scalar('MINIMUM', scalar('MAXIMUM', folded, half), 1.0 - half)
-        elif wrap == 'mirroronce':
-            result = scalar('MINIMUM', scalar('MAXIMUM', scalar('ABSOLUTE', coordinate), half), 1.0 - half)
-        else:
-            raise RuntimeError('[ruri-uber] 贴图 {0} 陈述了未知的寻址 {1}'.format(image.name, wrap))
-        tree.links.new(result, wrapped.inputs[axis])
+    if level_zero:
+        angle = scalar('MULTIPLY_ADD', u, -2.0 * math.pi, math.pi)
+        wired(wrapped, (scalar('MULTIPLY_ADD', scalar('SINE', angle), 0.5, 0.5),
+                        scalar('MULTIPLY_ADD', scalar('COSINE', angle), 0.5, 0.5), v))
+    else:
+        wired(wrapped, (u, v))
     tree.links.new(wrapped.outputs[0], socket)
     _frame_generated(tree)
 
@@ -918,7 +1009,7 @@ def require_uniform_budget(mat, zone_copies, probes):
 LIGHT_PARAMETER_ATTRIBUTE = 'ruri_light_{0}'
 # 渲染输出一个像素的世界尺寸的场景视层属性名住在 PythonTables.RenderFootprintAttribute:宿主按渲染相机与输出分辨率
 # 经 render_footprint_attributes() 取同一份名字去写,换镜头或分辨率只改值、不重接。
-# URP 给附加光的距离平方垫底值(Lighting.hlsl 的 max(dot(lightVector, lightVector), HALF_MIN))。
+# RuriRP 给附加光的距离平方垫底值(Lighting.hlsl 的 max(dot(lightVector, lightVector), HALF_MIN))。
 HALF_MIN = 6.103515625e-05
 NATIVE_LIGHT_LABEL = 'RuriNativeLight'
 # 终色之外多发的那一份:同一条终色,但附加光循环没跑过(生成期 LightTaint.NoLoopFinal)。
@@ -1059,8 +1150,8 @@ def _cone_ramp(g, position):
     return ramp
 
 
-def _urp_attenuation(g, position):
-    """URP 附加光的衰减:截止窗口 × 锥斜坡² / max(d², HALF_MIN)(Lighting.hlsl 的 DistanceAttenuation × AngleAttenuation),
+def _ruri_rp_attenuation(g, position):
+    """RuriRP 附加光的衰减:截止窗口 × 锥斜坡² / max(d², HALF_MIN)(Lighting.hlsl 的 DistanceAttenuation × AngleAttenuation),
     截止窗口 saturate(1 - (d²/范围²)²)²。原生 Mask = 影响窗口 × smoothstep(t) = 影响窗口 × t²(3 - 2t),影响距离就是范围时
     影响窗口即截止窗口,除以 (3 - 2t) 就是窗口 × t²;文件里有灯带 LIGHT_RANGE_EXCESS_PROPERTY 时宿主可能在范围之内就剔除
     (见 _light_range),窗口改按范围自己算、乘锥斜坡的平方。方向光 Mask、t、Distance 恒 1,范围无穷,答 1。"""
@@ -1205,8 +1296,8 @@ def _cap_specular_radiance(g, query, ctx):
 def _cap_main_light(g, query, ctx):
     """主方向光兑现:这一圈灯的原生方向(Light Evaluation 在着色点给的朝灯方向)与颜色,阴影(ShadowAttenuation)
     同是这一圈的原生量。哪一圈算主光由出口的身份门裁决(原生 is_sun):别的圈按别的灯算出的主光那一份在出口与
-    「循环没跑」的那份相减抵掉,只有方向光那一圈进账。距离衰减与阴影衰减恒 1 是这条能力自己的语义(URP 的
-    GetMainLight:距离衰减是 unity_LightData.z,没被剔除就是 1;无参形不带阴影),不是降级。"""
+    「循环没跑」的那份相减抵掉,只有方向光那一圈进账。距离衰减与阴影衰减恒 1 是这条能力自己的语义(RuriRP 的
+    GetMainLight:距离衰减是 RuriLightData.z,没被剔除就是 1;无参形不带阴影),不是降级。"""
     _ = (query, ctx)
     return {
         'direction': g.b2u(_light_evaluation(g, None).outputs['Direction']),
@@ -1224,7 +1315,7 @@ def _first_sun(scene):
 
 def _vertex_main_light(tree, scene, swap_yz):
     """几何节点里的主方向光:第一个 sun 相对本物体的变换(Object Info 相对模式,与顶点腿读相机同一套约定:
-    物体空间当世界),朝灯方向 = 灯的 +Z 轴(太阳朝 -Z 照),再换到 Unity 轴。灯一转几何跟着重算(依赖图原生,
+    物体空间当世界),朝灯方向 = 灯的 +Z 轴(太阳朝 -Z 照),再换到 宿主轴。灯一转几何跟着重算(依赖图原生,
     不经脚本刷新)。几何树读不到灯的数据,颜色没有原生等价物 —— 明说答不出(None),口停在缺席值上;距离衰减与阴影衰减
     恒 1 是这条能力自己的语义(与片元腿同答)。场景里没有 sun = 答不出:空的 Object 槽会给出单位变换,不能当方向用。"""
     sun = _first_sun(scene)
@@ -1267,7 +1358,7 @@ def _shadow_raycast(g, position):
 def _cap_shadow_attenuation(g, query, ctx):
     """这一圈灯的阴影衰减:原生 Shadow Raycast —— 虚拟阴影图 + 光追,逐灯、带柔度。
     主光的询问在出口按主光身份门进账,答的就是方向光那一圈;附加光的询问住在附加光循环里
-    (URP 的 AdditionalLightRealtimeShadow),每一圈答的就是那一圈的灯。"""
+    (RuriRP 的 AdditionalLightRealtimeShadow),每一圈答的就是那一圈的灯。"""
     _ = ctx
     shadow, _g, _b = g.sep(_shadow_raycast(g, query.get('position')).outputs['Color'])
     return {'': shadow}
@@ -1316,7 +1407,7 @@ def _cap_additional_light_count(g, query, ctx):
 def _cap_punctual_light(g, query, ctx):
     """第 index 盏点光/聚光本身:宿主光循环这一圈的灯,index 恒 0(盏数恒 1,见 _cap_additional_light_count)。
     灯心、颜色、锥斜坡(在询问给的位置上)与是不是聚光全是原生量,范围见 _light_range,三根轴是导入时烙下的朝向
-    (见 _light_axes);源内核拿它们按自己的衰减窗口、锥角平方、管光与 cookie 去算。镜面倍率答 1,与 URP 宿主同答:
+    (见 _light_axes);源内核拿它们按自己的衰减窗口、锥角平方、管光与 cookie 去算。镜面倍率答 1,与 RuriRP 宿主同答:
     原生光循环读不到灯的 Specular 滑杆,它只乘在 Light Accumulation 的光泽口上。方向光那一圈颜色乘零 —— 它不是点光,
     贡献走主光链。"""
     _ = ctx
@@ -1370,7 +1461,7 @@ def _cap_additional_light(g, query, ctx):
     return {
         'direction': g.b2u(_light_evaluation(g, position).outputs['Direction']),
         'color': light['color'],
-        'distanceAttenuation': g.math('MULTIPLY', _urp_attenuation(g, position),
+        'distanceAttenuation': g.math('MULTIPLY', _ruri_rp_attenuation(g, position),
                                       g.math('SUBTRACT', 1.0, light['is_main'])),
         'shadowAttenuation': 1.0,
         'layerMask': 1.0,
@@ -1378,7 +1469,7 @@ def _cap_additional_light(g, query, ctx):
 
 
 def _cap_additional_light_kind(g, query, ctx):
-    """第 index 盏附加光的灯型(0 方向光 / 1 点光,URP 位置记录 w 的同一编码):这一圈灯的原生 is_sun 取反。"""
+    """第 index 盏附加光的灯型(0 方向光 / 1 点光,RuriRP 位置记录 w 的同一编码):这一圈灯的原生 is_sun 取反。"""
     _ = (query, ctx)
     return {'': g.math('SUBTRACT', 1.0, _light_builtin(g, 'is_sun'))}
 
@@ -1748,7 +1839,7 @@ _APPENDED_KINDS = ('node_groups', 'images', 'materials', 'textures', 'objects', 
 # 与「不认领」是两码事:不认领会掉回宿主那张不透明的兜底材质,而这些代理面片就贴在角色身上。
 NON_SHADING = object()
 
-# Unity BlendMode 的引擎序:清单里真源 pass 的混合因子、材质属性里的混合值都按它记。
+# 宿主 BlendMode 的引擎序:清单里真源 pass 的混合因子、材质属性里的混合值都按它记。
 (BLEND_ZERO, BLEND_ONE, BLEND_DST_COLOR, BLEND_SRC_COLOR, BLEND_ONE_MINUS_DST_COLOR, BLEND_SRC_ALPHA,
  BLEND_ONE_MINUS_SRC_COLOR, BLEND_DST_ALPHA, BLEND_ONE_MINUS_DST_ALPHA, BLEND_SRC_ALPHA_SATURATE,
  BLEND_ONE_MINUS_SRC_ALPHA) = range(11)
@@ -2005,7 +2096,7 @@ class Stack:
         self.VERTEX_GATES = manifest.get('vertex_gates') or {}
         self.VERTEX_ANSWERS = manifest.get('vertex_host_answers') or {}
         # 作者值住 sRGB 的属性名(见清单同名键)。快照恒是 .mat 里的原值,线性化只发生在
-        # 「值 → uniform」那一步,与 Unity 上传时做的那次是同一件事。
+        # 「值 → uniform」那一步,与 宿主上传时做的那次是同一件事。
         self.SRGB_PARAMS = set(manifest.get('srgb_params') or [])
         self.RIG = manifest.get('rig') or {'bone': '', 'attr': '', 'parts': []}
         self.host = manifest.get('host') or {}
@@ -2050,8 +2141,8 @@ class Stack:
         for group in appended:
             if not isinstance(group, bpy.types.NodeTree):
                 continue
-            for node in group.nodes:
-                if node.type == 'TEX_IMAGE' and node.get(OWN_SAMPLER_KEY) and node.image is not None:
+            for node in _image_nodes(group):
+                if node.get(OWN_SAMPLER_KEY) and node.image is not None:
                     _apply_own_sampler(node, node.image)
 
     # ==================== 材质参数(材质 = 组输入上的常量) ====================
@@ -2065,7 +2156,7 @@ class Stack:
         return index
 
     def _param_matrix(self, part, floats, st, colors):
-        """这张材质每一行参数的 uniform 值,按行序一行四分量:声明缺省,记录覆写,再补 Unity 上传时那一次
+        """这张材质每一行参数的 uniform 值,按行序一行四分量:声明缺省,记录覆写,再补 宿主上传时那一次
         sRGB→linear(缺省与覆写走同一条,两者都是作者值;alpha 不参与,颜色的第四分量从来不是色度)。"""
         import numpy as np
         merged = dict(floats or {})
@@ -2249,21 +2340,26 @@ class Stack:
                 rows[row_name] = _image_row_value(row_name, real)
         return rows
 
-    def _teximage(self, g, fetch, image, images, force_closest=False):
+    def _teximage(self, g, fetch, image, images, uv, level_zero):
+        """一个割点 = 一枚图节点。坐标先接上再兑现采样器:寻址子图(_address)建在坐标口与它的来源之间。"""
         nd = g._nd('ShaderNodeTexImage')
         nd.label = fetch['slot']
         nd.width = 260
+        nd.image = image
+        g._set(nd.inputs['Vector'], uv)
+        if level_zero:
+            nd[LEVEL_ZERO_KEY] = self._size_row(fetch['slot'])
         lender = _sampler_lender(fetch['extension'])
         if fetch['extension'] == OWN_SAMPLER or lender is not None:
             nd[OWN_SAMPLER_KEY] = lender if lender is not None else 1
             _apply_own_sampler(nd, _sampler_image(nd, image, images))
+        elif level_zero:
+            wrap = _DECLARED_WRAP[fetch['extension']]
+            _apply_sampler(nd, wrap, wrap, fetch['point'], image)
         else:
             nd.extension = fetch['extension']
             if fetch['point']:
                 nd.interpolation = 'Closest'
-        if force_closest:
-            nd.interpolation = 'Closest'
-        nd.image = image
         if image is not None:
             _set_colorspace(image, 'Non-Color' if fetch['non_color'] else 'sRGB')
             if fetch['non_color']:
@@ -2271,51 +2367,33 @@ class Stack:
         return nd
 
     def _texel_extent(self, g, part, fetch, image):
-        """显式 LOD 采样的纹素域尺寸落在一枚标签为 __size<槽> 的 CombineXYZ 上,实例按这张材质绑的真图写(apply_params)。
-        行按 part 查:同名槽跨 part 各有各的行。"""
+        """显式 LOD 采样的纹素域尺寸落在一枚标签为 __size<槽> 的 CombineXYZ 上(一棵树一槽一枚,同槽的取点共用),实例按这张
+        材质绑的真图写(apply_params)。行按 part 查:同名槽跨 part 各有各的行。"""
         row_name = self._size_row(fetch['slot'])
         if row_name not in self._param_index(part):
             raise RuntimeError('[ruri-uber] part {0} 的显式 LOD 割点 {1} 没有纹素域尺寸行:产物与清单脱节'.format(
                 part, fetch['slot']))
-        extent = (float(image.size[0]), float(image.size[1]), 1.0)
-        node = g._nd('ShaderNodeCombineXYZ')
-        node.label = row_name
-        for axis in range(3):
-            node.inputs[axis].default_value = extent[axis]
-        return node.outputs[0]
+        node = next((one for one in g.t.nodes
+                     if one.bl_idname == 'ShaderNodeCombineXYZ' and one.label == row_name), None)
+        if node is None:
+            node = g._nd('ShaderNodeCombineXYZ')
+            node.label = row_name
+            extent = (float(image.size[0]), float(image.size[1]), 1.0)
+            for axis in range(3):
+                node.inputs[axis].default_value = extent[axis]
+        return node
 
     def _sample(self, g, part, fetch, image, uv, images):
-        """割点采样语义兑现:隐式形 = 单 TexImage(mip 交 EEVEE);显式 LOD 形 = 四角 Closest 手工双线性,
-        纹素域尺寸随材质绑的真图写成常量(见 _texel_extent)。"""
+        """割点采样语义兑现:真源一次采样 = 一枚图节点(宿主每枚图节点各取样一次,见 _apply_sampler)。隐式形吃屏幕导数选 mip
+        (mip 交 EEVEE);显式 LOD 形只取 0 级,寻址与 0 级取样的坐标编码由 _apply_sampler 建在这枚节点的坐标口前,纹素域尺寸
+        随材质绑的真图写成常量(见 _texel_extent)。"""
         if image is None:
             return None, None, None
-        if fetch['derivative_mip'] or not image.size[0] or not image.size[1]:
-            nd = self._teximage(g, fetch, image, images)
-            g._set(nd.inputs['Vector'], uv)
-            return nd.outputs['Color'], nd.outputs['Alpha'], nd
-        size = self._texel_extent(g, part, fetch, image)
-        u, v, _w = g.sep(uv)
-        extents = size[:2] if isinstance(size, tuple) else g.sep(size)[:2]
-        axes = []
-        for coordinate, extent in zip((u, v), extents):
-            texel = g.math('MULTIPLY_ADD', coordinate, extent, -0.5)
-            base = g.math('FLOOR', texel)
-            axes.append((g.math('SUBTRACT', texel, base),
-                         g.math('DIVIDE', g.math('ADD', base, 0.5), extent),
-                         g.math('DIVIDE', g.math('ADD', base, 1.5), extent)))
-        (fx, u0, u1), (fy, v0, v1) = axes
-        taps = []
-        for tap_v in (v0, v1):
-            for tap_u in (u0, u1):
-                nd = self._teximage(g, fetch, image, images, force_closest=True)
-                # 二维采样不读 z:接一个现成的值,免得常量块为它再占一格。
-                g._set(nd.inputs['Vector'], g.comb(tap_u, tap_v, tap_u))
-                taps.append(nd)
-        top = g.mixv(fx, taps[0].outputs['Color'], taps[1].outputs['Color'])
-        bot = g.mixv(fx, taps[2].outputs['Color'], taps[3].outputs['Color'])
-        top_a = g.mixf(fx, taps[0].outputs['Alpha'], taps[1].outputs['Alpha'])
-        bot_a = g.mixf(fx, taps[2].outputs['Alpha'], taps[3].outputs['Alpha'])
-        return g.mixv(fy, top, bot), g.mixf(fy, top_a, bot_a), taps[0]
+        level_zero = not fetch['derivative_mip'] and bool(image.size[0]) and bool(image.size[1])
+        if level_zero:
+            self._texel_extent(g, part, fetch, image)
+        nd = self._teximage(g, fetch, image, images, uv, level_zero)
+        return nd.outputs['Color'], nd.outputs['Alpha'], nd
 
     @staticmethod
     def _feed(g, heads, sock, color, alpha):
@@ -2485,7 +2563,7 @@ class Stack:
         判非法(codegen 对非法入链的节点 need_exec=0,材质丢主光);隔一个 Math 节点,它就先经
         Light Accumulation 那一支被遇到。
 
-        剔除哪一面(Unity CullMode:0 不剔、1 剔正面、2 剔背面)是逐材质的渲染状态,住在一枚 RuriCull 值节点上、
+        剔除哪一面(宿主 CullMode:0 不剔、1 剔正面、2 剔背面)是逐材质的渲染状态,住在一枚 RuriCull 值节点上、
         实例化时照材质写:模板不按它分叉 —— 同一 part 的正反剔除共用一份模板,开文件少建一半模板图。三种各算一支,
         按值取一支;因子恒为 0 或 1、三支都有限,插值逐位等于被取的那一支。
 
@@ -2729,7 +2807,7 @@ class Stack:
             node.aov_name = name
             g._set(node.inputs['Color'], socket)
 
-    # 描边视图段吃的顶点入口口名,与几何树的那一份(vertex_inputs)同源同口径:物体空间、宿主轴,切线 w 取 Unity 口径。
+    # 描边视图段吃的顶点入口口名,与几何树的那一份(vertex_inputs)同源同口径:物体空间、宿主轴,切线 w 取 宿主口径。
     OUTLINE_INPUTS = ('input_positionOS', 'input_normalOS', 'input_tangentOS', 'input_tangentOS_w', 'input_texcoord',
                       'input_texcoord1', 'input_texcoord2', 'input_color', 'input_color_w')
 
@@ -2823,7 +2901,7 @@ class Stack:
 
     def _outline_inputs(self, g, reads, wanted):
         """循环区里由原样读数派生的顶点入口:法线与切线从世界换回物体空间(宿主轴,单位长),切线基照 tbn 的做法取
-        Normal Map 的两根轴(强度口吃区里的 1,节点因此落在区里),w 取 Unity 口径。"""
+        Normal Map 的两根轴(强度口吃区里的 1,节点因此落在区里),w 取 宿主口径。"""
         out = {}
         if 'input_positionOS' in wanted:
             out['input_positionOS'] = reads['position']
@@ -3004,7 +3082,7 @@ class Stack:
     SURFACE_THROUGH_LABEL = 'RuriSurfaceThrough'
     # 闭包落在表面混合节点(AddShader)的哪一个口。
     CLOSURE_SEAT_KEY = 'ruri_closure_input'
-    # 材质兑现时用的真源混合因子 [源, 目标](Unity BlendMode 值);空 = 家族缺省的 over / 不透明。
+    # 材质兑现时用的真源混合因子 [源, 目标](宿主 BlendMode 值);空 = 家族缺省的 over / 不透明。
     BLEND_KEY = 'ruri_uber_blend'
     CLOSURE_CAP = 'closure'
 
@@ -3233,9 +3311,7 @@ class Stack:
                 del mat[key]
         swapped = 0
         if images and mat.node_tree is not None:
-            for nd in mat.node_tree.nodes:
-                if nd.type != 'TEX_IMAGE':
-                    continue
+            for nd in _image_nodes(mat.node_tree):
                 real = images.get(_slot_of(nd.label or ''))
                 if real is not None:
                     _swap_image(nd, real, images)
@@ -3318,11 +3394,11 @@ class Stack:
         return builder.shader_display_name(props)
 
     def _variant(self, builder, props):
-        """(part 名, part id);非本风格返回 None。认领判据 = m_Shader 身份,属性指纹判变体已废除禁回退。"""
+        """(part 名, part id);非本风格返回 None。认领判据 = Shader 身份,属性指纹判变体已废除禁回退。"""
         name = self._shader_name(builder, props)
         if name is None:
             ref = props.shader_ref if isinstance(props.shader_ref, dict) else {}
-            print('[ruri-uber] !! 0DAY: material {0} 的 m_Shader {1}/{2} 解析不出自称名 —— 拒绝按指纹猜,交宿主兜底'
+            print('[ruri-uber] !! 0DAY: material {0} 的 Shader {1}/{2} 解析不出自称名 —— 拒绝按指纹猜,交宿主兜底'
                   .format(props.name, ref.get('guid'), ref.get('fileID')), flush=True)
             return None
         if name in self.NON_SHADING:
@@ -3771,7 +3847,7 @@ class Stack:
         return arm
 
     def rig_bone_of(self, mat):
-        """这张材质的基座骨,说的是 **Unity 骨名**。运行期唯一真源 = 材质自己的键
+        """这张材质的基座骨,说的是 **宿主骨名**。运行期唯一真源 = 材质自己的键
         (instantiate 按清单播种,面板改的也是它);清单值只是种子,不在这里当兜底读。"""
         return str(mat.get(self.RIG.get('prop') or '') or '')
 
@@ -3784,13 +3860,13 @@ class Stack:
             return None
         return getattr(_import_host(module), fn)
 
-    def rig_resolve_bone(self, arm, unity_name):
-        """Unity 骨名 → 本 rig 当下的 Blender 骨名('' = 这副骨架没有这根)。
+    def rig_resolve_bone(self, arm, host_name):
+        """宿主骨名 → 本 rig 当下的 Blender 骨名('' = 这副骨架没有这根)。
         身份烙在骨上、改名碰不到,所以这条翻译在改过名的 rig 上照样成立。"""
         api = self._rig_identity_api('rig_bone_fn')
-        if api is None or arm is None or not unity_name:
+        if api is None or arm is None or not host_name:
             return ''
-        return api(arm, unity_name) or ''
+        return api(arm, host_name) or ''
 
     def rig_apply(self, mat, arm, obj):
         """基座接到材质:三列读**对象自定义属性**,由 push_rig_basis 每帧写。
@@ -3807,11 +3883,11 @@ class Stack:
                      if grp.inputs.get(RIG_BASIS_SOCKETS[0]) is not None]
         if not instances:
             return False
-        unity_bone = self.rig_bone_of(mat)
-        bone_name = self.rig_resolve_bone(arm, unity_bone)
+        host_bone = self.rig_bone_of(mat)
+        bone_name = self.rig_resolve_bone(arm, host_bone)
         if arm is None or not bone_name:
             print('[ruri-rig] !! {0}: 基座接不上(骨架={1} 记的骨={2} 解析={3})—— 留在绑定姿势'
-                  .format(mat.name, getattr(arm, 'name', None), unity_bone or '(空)',
+                  .format(mat.name, getattr(arm, 'name', None), host_bone or '(空)',
                           bone_name or '(这副骨架没有)'), flush=True)
             return False
         self._rig_clear(mat)
@@ -3874,7 +3950,7 @@ class Stack:
         """把基座骨的世界增量 W = A·Pose·Rest⁻¹·A⁻¹(A = 骨架世界矩阵)的三列写到对象上。**逐对象 UBO,不碰材质树**。
 
         值没变就不写 —— 写属性会给对象打脏标记,在 depsgraph handler 里无条件写会自激。
-        列在真源世界系里(声明的世界基 B:宿主 = B·真源,真源增量 = Bᵀ·W·B),与 UNITY_MATRIX_M 的列语义同源。
+        列在真源世界系里(声明的世界基 B:宿主 = B·真源,真源增量 = Bᵀ·W·B),与 RURI_MATRIX_M 的列语义同源。
         增量必须先在世界系里取再换轴:在骨架空间里取、按固定轴序换,只在骨架恰好保持导入那一转偏航时成立,
         骨架在场景里转了向,头的俯仰与侧倾就被换到别的轴上。"""
         import mathutils
@@ -4611,7 +4687,7 @@ class Stack:
                 self.rig_apply(mat, arm, obj)
             done += 1
         # 基座的**值**推一次。接线刚在上面做完,但值一直只由依赖图 / 帧变化两个 handler 推
-        # —— 那两个在 --background 里一次都不响,于是脸上的 UNITY_MATRIX_M 列全读到
+        # —— 那两个在 --background 里一次都不响,于是脸上的 RURI_MATRIX_M 列全读到
         # 「属性不存在」= 0,头部朝向塌成零向量,SDF 取样整个错位,脸就是黑的。
         self.push_rig_basis()
         return done
@@ -4829,9 +4905,9 @@ class Stack:
             def tangent_basis():
                 """(tangentOS, w) —— 宿主按 UV 现算的切线基,零烘焙属性。
 
-                喂对调过的 UV 得到 v 方向的切线,符号由此反解。取的是 **Unity 口径**的 w:
-                顶点段图把 tangentOS 先 Y/Z 对调换到 Unity 空间再用,那次换轴是反射
-                (det = -1),叉积随之反号 ⇒ w_unity = -w_blender,所以写 cross(T,N) 而不是
+                喂对调过的 UV 得到 v 方向的切线,符号由此反解。取的是 **宿主口径**的 w:
+                顶点段图把 tangentOS 先 Y/Z 对调换到 宿主空间再用,那次换轴是反射
+                (det = -1),叉积随之反号 ⇒ w_host = -w_blender,所以写 cross(T,N) 而不是
                 cross(N,T)。读属性那条老路要求每张网格
                 事先烘好 ruri_tangent/ruri_tangent_sign,而 Named Attribute **缺属性与读到
                 零向量无法区分**,改过拓扑的网格会保留属性名把新增 corner 填零 —— 切线基
@@ -5028,21 +5104,21 @@ class Stack:
 
     def panel_rig(self, mat, armature=None):
         """基座骨这一行(None = 这张材质的 part 不用这座桥)。宿主交活骨架,生成物答
-        「这张材质记的是哪根骨(Unity 身份)、在这副骨架上现在叫什么」。"""
+        「这张材质记的是哪根骨(宿主身份)、在这副骨架上现在叫什么」。"""
         prop = self.RIG.get('prop') or ''
         if not prop or mat.get('ruri_uber_part') not in set(self.RIG.get('parts') or []):
             return None
-        unity = self.rig_bone_of(mat)
+        host = self.rig_bone_of(mat)
         return {
             'prop': prop,
             'label': self.RIG.get('label') or prop,
-            'unity': unity,
-            'bone': self.rig_resolve_bone(armature, unity),
+            'unity': host,
+            'bone': self.rig_resolve_bone(armature, host),
             'declared': self.RIG.get('bone') or '',
         }
 
     def panel_write_rig(self, mat, armature, bone_name):
-        """选了一根活骨 → 记它的 **Unity 身份**,再给用这张材质的对象重接基座。
+        """选了一根活骨 → 记它的 **宿主身份**,再给用这张材质的对象重接基座。
 
         存 Blender 骨名等于把这条绑定做成「改一次名就断且毫无痕迹」的东西,所以没有身份
         印记的骨直接拒收并说明白 —— 返回 (成功?, 说给用户听的话)。"""
@@ -5053,19 +5129,19 @@ class Stack:
             mat[prop] = ''
             return True, '已清空基座骨:这张材质回到绑定姿势基。'
         api = self._rig_identity_api('rig_unity_name_fn')
-        unity = api(armature, bone_name) or '' if (api is not None and armature is not None) else ''
-        if not unity:
+        host = api(armature, bone_name) or '' if (api is not None and armature is not None) else ''
+        if not host:
             return False, "骨 '{0}' 没有导入器的身份印记,记下来改一次名就断 —— 换一根导入器建的骨。".format(bone_name)
-        mat[prop] = unity
+        mat[prop] = host
         users = [o for o in bpy.context.scene.objects
                  if o.type == 'MESH' and o.data is not None
                  and any(slot.material is mat for slot in o.material_slots)]
         self.apply_rig_basis(objects=users)
-        return True, "基座骨 = {0}(Unity 身份 {1}),已给 {2} 个对象重接基座。".format(
-            bone_name, unity, len(users))
+        return True, "基座骨 = {0}(宿主身份 {1}),已给 {2} 个对象重接基座。".format(
+            bone_name, host, len(users))
 
     def panel_write(self, mat, row, value):
-        """面板值 → 这一行(作者值,与 Unity 检视面同一个数)经 _land 落进记录与读它的每一个面,别的行一格不碰。
+        """面板值 → 这一行(作者值,与 宿主检视面同一个数)经 _land 落进记录与读它的每一个面,别的行一格不碰。
         向量行只写给出的分量:没给的(三分量颜色的 alpha、顶点腿上没有 _w 口的那一格)照这张材质此刻的值。"""
         name = row['name']
         kind = row['kind']
@@ -5112,7 +5188,7 @@ class Stack:
         def swap(tree, depth=0):
             if tree is None or depth > 4 or tree.library is not None:
                 return
-            for node in tree.nodes:
+            for node in _image_nodes(tree, with_groups=True):
                 if node.type == 'TEX_IMAGE' and _slot_of(node.label or '') == name:
                     if target is not None:
                         _swap_image(node, target, bound)
@@ -5126,7 +5202,7 @@ class Stack:
 
         swapped = [0]
         if mat.node_tree is not None:
-            for node in mat.node_tree.nodes:
+            for node in _image_nodes(mat.node_tree, with_groups=True):
                 if node.type == 'TEX_IMAGE' and _slot_of(node.label or '') == name:
                     if target is not None:
                         _swap_image(node, target, bound)

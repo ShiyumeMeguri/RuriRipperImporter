@@ -2,7 +2,7 @@
   "host": "Substance",
   "family": "GirlsFrontline",
   "stack": "ruri_character_uber_girlsfrontline",
-  "identity": "486d3a787a1c1f5d",
+  "identity": "fa415cd2a3452171",
   "shader": "Ruri_GirlsFrontline_Uber.glsl",
   "generated": "Ruri.RenderPipelines.Generator — 勿手改;改真源后重跑 codegen",
   "operations": [
@@ -55,6 +55,12 @@
       "_NORMALMAP"
     ],
     "uniforms": [
+      {
+        "name": "RuriSpecCube0HDR",
+        "type": "vec4",
+        "widget": "Vector",
+        "srgb": false
+      },
       {
         "name": "_AdjustShadowBias",
         "type": "bool",
@@ -272,9 +278,27 @@
         "srgb": false
       },
       {
-        "name": "unity_SpecCube0_HDR",
+        "name": "baseColor",
         "type": "vec4",
-        "widget": "Vector",
+        "widget": "Color",
+        "srgb": true
+      },
+      {
+        "name": "metallic",
+        "type": "float",
+        "widget": "Range",
+        "srgb": false
+      },
+      {
+        "name": "roughness",
+        "type": "float",
+        "widget": "Range",
+        "srgb": false
+      },
+      {
+        "name": "specular",
+        "type": "float",
+        "widget": "Range",
         "srgb": false
       }
     ],
@@ -404,31 +428,6 @@
         {
           "Source": "_EmissionMap",
           "Channels": "a",
-          "Operation": ""
-        }
-      ]
-    },
-    {
-      "Kind": "RawTexture",
-      "Id": "_MainTex",
-      "Semantic": "",
-      "Components": 4,
-      "Encoding": "",
-      "Format": "",
-      "Absent": [
-        1,
-        1,
-        1,
-        1
-      ],
-      "Label": "MainTex",
-      "Declaration": "",
-      "Getter": "",
-      "MeshMap": "",
-      "Sources": [
-        {
-          "Source": "_MainTex",
-          "Channels": "rgba",
           "Operation": ""
         }
       ]
@@ -716,40 +715,6 @@
       "Reshaped": true
     },
     {
-      "Source": "_MainTex",
-      "Lanes": [
-        {
-          "Input": "_MainTex",
-          "Component": 0,
-          "Operation": "",
-          "Constant": 0,
-          "Absent": 1
-        },
-        {
-          "Input": "_MainTex",
-          "Component": 1,
-          "Operation": "",
-          "Constant": 0,
-          "Absent": 1
-        },
-        {
-          "Input": "_MainTex",
-          "Component": 2,
-          "Operation": "",
-          "Constant": 0,
-          "Absent": 1
-        },
-        {
-          "Input": "_MainTex",
-          "Component": 3,
-          "Operation": "",
-          "Constant": 0,
-          "Absent": 1
-        }
-      ],
-      "Reshaped": false
-    },
-    {
       "Source": "_RMOSMap",
       "Lanes": [
         {
@@ -898,11 +863,11 @@
     "能力 AdditionalLight(GetAdditionalLight/3):宿主无兑现 → 缺席值 ruriZeroLight()(Identity)",
     "能力 AdditionalLightKind(GirlsFrontline_AdditionalLightKind/1):宿主无兑现 → 缺席值 0.0(Identity)",
     "能力 MultiplyFrame(WriteMultiplyFrame/2):宿主兑现 = ruriTransparentFrame(factor, coverage)",
+    "uniform RuriSpecCube0HDR:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _BaseMap_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _MainLightLayerMask:uint 引擎位(SP 面板不认 uint、.mat 无 uint 覆写链)→ const 初始化器真值",
     "uniform _MainLightOcclusionProbes:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _RuriOutlineShellGate:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
-    "uniform lightIndex:uint 引擎位(SP 面板不认 uint、.mat 无 uint 覆写链)→ const 初始化器真值",
-    "uniform unity_SpecCube0_HDR:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)"
+    "uniform lightIndex:uint 引擎位(SP 面板不认 uint、.mat 无 uint 覆写链)→ const 初始化器真值"
   ]
 }

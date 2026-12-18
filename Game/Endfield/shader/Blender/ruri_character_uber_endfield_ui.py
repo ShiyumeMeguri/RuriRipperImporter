@@ -27,14 +27,9 @@ NAMES = (
     '_FBXRotationFix',
     '_NormalScale',
     '_FresnelColor',
-    '_IgnorePostExposure',
     '_CullMode',
-    '_VFXParams0',
-    '_UseBlend',
-    '_BlendTexUVSpeed',
-    '_BlendTexUVRotateMat',
-    '_BlendTexUseDisturb',
-    '_UseFog',
+    '_Cull',
+    '_BlendMode',
     '_UseMetallicGlossMap',
     '_Metallic',
     '_Specular',
@@ -235,6 +230,7 @@ NAMES = (
     '_DisableSelfShadow',
     '_EnableCharacterVFX',
     '_UseMask',
+    '_UseBlend',
     '_UseDisturb',
     '_UseFresnel',
     '_VFXColor',
@@ -250,7 +246,6 @@ NAMES = (
     '_VFXFresnelPower',
     '_VFXFresnelFlip',
     '_SpecialDissolveScheduleOffset',
-    '_BlendMode',
     '_DisableVertColor',
     '_InParticle',
     '_VertCameraOffset',
@@ -258,12 +253,14 @@ NAMES = (
     '_TintColorIntensity',
     '_TintColorAlpha',
     '_UseMainTexAsAlpha',
-    '_MainTexUseDisturb',
-    '_MainTexUVSpeed',
+    '_BaseMapUseDisturb',
     '_UseMaskTexAsAlpha',
     '_MaskTexUseDisturb',
     '_MaskTexUVSpeed',
     '_MaskTexUVRotateMat',
+    '_BlendTexUseDisturb',
+    '_BlendTexUVSpeed',
+    '_BlendTexUVRotateMat',
     '_BlendTint',
     '_Bi_Disturb',
     '_DisturbTex1Normal',
@@ -296,7 +293,6 @@ NAMES = (
     '_ColorAdjustmentRimColor',
     '_OutlineColorBrightness',
     '_OutlineColorSaturation',
-    '_Cull',
     '_Responsive',
     '_EnableTransparentMV',
     '_OffsetSpeed',
@@ -307,7 +303,7 @@ NAMES = (
     '_OffsetUVSet',
     '_OffsetMaskSpeed',
     '_OffsetMaskPower',
-    '_MainTexUseFlowmap',
+    '_BaseMapUseFlowmap',
     '_UseHeightColorGradient',
     '_HeightColorGradientColor',
     '_HeightColorGradientLocationDown',
@@ -321,7 +317,7 @@ NAMES = (
     '_HeightColorGradientSmooth2',
     '_HeightColorGradientAffectColor2',
     '_HeightColorGradientAffectAlpha2',
-    '_MainTexUVRotate',
+    '_BaseMapUVRotate',
     '_MaskTexUVRotate',
     '_UseEdgeColor',
     '_EdgeColor',
@@ -336,6 +332,8 @@ NAMES = (
     '_SoftBias',
     '_ExpThreshold',
     '_ExpIntensity',
+    '_UseFog',
+    '_IgnorePostExposure',
     '_ShadowLutTex',
     '_MetallicGlossMap',
     '_DiffRampMap',
@@ -358,7 +356,6 @@ NAMES = (
     '_FurDyeMap',
     '_VFXSpecialMainTex',
     '_VFXSpecialBlendTex',
-    '_MainTex',
     '_BlendTex',
     '_MaskTex',
     '_DisturbTex1',
@@ -437,7 +434,6 @@ TRANSFORMED = (
     '_FurDyeMap',
     '_VFXSpecialMainTex',
     '_VFXSpecialBlendTex',
-    '_MainTex',
     '_BlendTex',
     '_MaskTex',
     '_DisturbTex1',
@@ -484,15 +480,12 @@ def annotations(kit, stack):
     a['p_FBXRotationFix'] = bpy.props.BoolProperty(name='FBX -90 Z Rotation Fix (OTW col0/col1 swap)', description='FBX 绕 Z 轴旋转修正:模型是带 −90° 的 FBX 导入、脸部 SDF 阴影或头发高光的方向整体错了 90° 时勾上它(会对换物体的两根轴);游戏原生朝向的模型不用勾。\n_FBXRotationFix', default=False, update=kit.writer(stack, '_FBXRotationFix'))
     a['p_NormalScale'] = bpy.props.FloatProperty(name='Normal Scale', description='法线图强度:1 原样,0 等于没有凹凸,越大起伏越夸张。\n_NormalScale', default=1.0, min=0.0, max=3.0, update=kit.writer(stack, '_NormalScale'))
     a['p_FresnelColor'] = bpy.props.FloatVectorProperty(name='Fresnel Color', description='菲涅尔颜色(HDR):特效在边缘被染成这个颜色。\nA: 染色的比例:0 = 不染,1 = 边缘处完全变成这个颜色。\n_FresnelColor', size=4, subtype='COLOR_GAMMA', min=0.0, soft_max=1.0, default=(1.0, 1.0, 1.0, 1.0,), update=kit.writer(stack, '_FresnelColor'))
-    a['p_IgnorePostExposure'] = bpy.props.BoolProperty(name='Ignore Post Exposure', description='不受自动曝光影响:打开(默认)时特效颜色会乘上曝光补偿,画面曝光变化时特效亮度保持不变;关闭则特效和场景一起随曝光变亮变暗。\n_IgnorePostExposure', default=True, update=kit.writer(stack, '_IgnorePostExposure'))
     a['p_CullMode'] = bpy.props.FloatProperty(name='Render Face', description='渲染模型的哪一面:Front 只画正面,Back 只画背面,Both 双面都画;特效面片、薄壳常用 Both。\n_CullMode', default=2.0, update=kit.writer(stack, '_CullMode'))
     a['c_CullMode'] = kit.choice('p_CullMode', 'Render Face', '渲染模型的哪一面:Front 只画正面,Back 只画背面,Both 双面都画;特效面片、薄壳常用 Both。\n_CullMode', ((0.0, 'Both'), (1.0, 'Back'), (2.0, 'Front'),))
-    a['p_VFXParams0'] = bpy.props.FloatVectorProperty(name='VFX Params0 (xyz = 角色位, w = 时间)', description='引擎全局的特效参数,由场景自动写入,一般不用手调。\nX: 角色的世界位置 X。\nY: 角色的世界位置 Y。\nZ: 角色的世界位置 Z。\nW: 时间(秒)。\n_VFXParams0', size=4, default=(0.0, 0.0, 0.0, 0.0,), update=kit.writer(stack, '_VFXParams0'))
-    a['p_UseBlend'] = bpy.props.BoolProperty(name='Use Blend', description='混合层开关:打开后在主图上再叠一层「混合图」的颜色(第二层纹理),两层颜色相加。\n_UseBlend', default=False, update=kit.writer(stack, '_UseBlend'))
-    a['p_BlendTexUVSpeed'] = bpy.props.FloatVectorProperty(name='BlendTexUVSpeed(XY:By Time,ZW:By Custom1.Y)', description='混合图的 UV 滚动速度(UV 单位)。前两个数按时间滚动,后两个数按粒子自定义数据滚动(需要打开「Use In Particle」)。\nX: 按时间沿 U(横向)滚动:每秒滚动多少。\nY: 按时间沿 V(纵向)滚动:每秒滚动多少。\nZ: 按粒子自定义数据 Custom1.Y 沿 U 滚动:Custom1.Y 每增加 1 滚动多少。\nW: 按粒子自定义数据 Custom1.Y 沿 V 滚动:Custom1.Y 每增加 1 滚动多少。\n_BlendTexUVSpeed', size=4, default=(0.0, 0.0, 0.0, 0.0,), update=kit.writer(stack, '_BlendTexUVSpeed'))
-    a['p_BlendTexUVRotateMat'] = bpy.props.FloatVectorProperty(name='BlendTexUVRotateMat', description='混合图的 UV 旋转(绕图的中心):四个数是 2×2 旋转矩阵,不是角度。要转 θ 度就填 (cosθ, sinθ, −sinθ, cosθ);默认 (1, 0, 0, 1) = 不旋转。\nX: 新 U 里 U 的系数(旋转时 = cosθ)。\nY: 新 V 里 U 的系数(旋转时 = sinθ)。\nZ: 新 U 里 V 的系数(旋转时 = −sinθ)。\nW: 新 V 里 V 的系数(旋转时 = cosθ)。\n_BlendTexUVRotateMat', size=4, default=(1.0, 0.0, 0.0, 1.0,), update=kit.writer(stack, '_BlendTexUVRotateMat'))
-    a['p_BlendTexUseDisturb'] = bpy.props.FloatProperty(name='Blend Tex Use Disturb', description='混合图受扰动的程度:0 = 不受扰动图影响,1 = 完全跟着扰动图扭曲。\n_BlendTexUseDisturb', default=0.0, min=0.0, max=1.0, update=kit.writer(stack, '_BlendTexUseDisturb'))
-    a['p_UseFog'] = bpy.props.BoolProperty(name='Use Fog', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_UseFog', default=False, update=kit.writer(stack, '_UseFog'))
+    a['p_Cull'] = bpy.props.FloatProperty(name='Render Face', description='渲染模型的哪一面:Front 只画正面(默认),Back 只画背面,Both 双面都画;薄布、片状飘带这类要看到两面的模型选 Both。\n_Cull', default=2.0, update=kit.writer(stack, '_Cull'))
+    a['c_Cull'] = kit.choice('p_Cull', 'Render Face', '渲染模型的哪一面:Front 只画正面(默认),Back 只画背面,Both 双面都画;薄布、片状飘带这类要看到两面的模型选 Both。\n_Cull', ((0.0, 'Both'), (1.0, 'Back'), (2.0, 'Front'),))
+    a['p_BlendMode'] = bpy.props.FloatProperty(name='Blend Type', description='混合方式(只在半透明时有意义):Alpha = 普通透明,按透明度叠在后面的画面上;Additive = 叠加发光,颜色(先乘透明度)直接加到后面画面上,越叠越亮,适合火花、光效;Premultiply = 预乘透明,颜色已乘过透明度,介于前两者之间。\n_BlendMode', default=0.0, update=kit.writer(stack, '_BlendMode'))
+    a['c_BlendMode'] = kit.choice('p_BlendMode', 'Blend Type', '混合方式(只在半透明时有意义):Alpha = 普通透明,按透明度叠在后面的画面上;Additive = 叠加发光,颜色(先乘透明度)直接加到后面画面上,越叠越亮,适合火花、光效;Premultiply = 预乘透明,颜色已乘过透明度,介于前两者之间。\n_BlendMode', ((0.0, 'Alpha'), (1.0, 'Additive'), (4.0, 'Premultiply'),))
     a['p_UseMetallicGlossMap'] = bpy.props.BoolProperty(name='Use MetallicGlossMap', description='改用一张打包贴图提供金属度、高光强度、遮蔽、光滑度,可以按部位画出不同的质感;关闭则用下面三个滑条,整张材质统一一个值。\n_UseMetallicGlossMap', default=False, update=kit.writer(stack, '_UseMetallicGlossMap'))
     a['p_Metallic'] = bpy.props.FloatProperty(name='Metallic', description='金属度:0 是非金属(塑料、布、皮肤),1 是纯金属(反光带固有色、几乎没有漫反射)。用打包贴图时由贴图的 R 通道代替。\n_Metallic', default=0.0, min=0.0, max=1.0, update=kit.writer(stack, '_Metallic'))
     a['p_Specular'] = bpy.props.FloatProperty(name='Specular Scale', description='高光强度的整体倍率:0 没有高光,1 是标准强度;塑料、金属想要更亮的反光可以加大,布料、皮肤保持默认或调低。用打包贴图时由贴图的 G 通道代替。\n_Specular', default=1.0, min=0.0, max=1.0, update=kit.writer(stack, '_Specular'))
@@ -677,7 +670,7 @@ def annotations(kit, stack):
     a['p_UseVATMap'] = bpy.props.BoolProperty(name='UseVATMap', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_UseVATMap', default=False, update=kit.writer(stack, '_UseVATMap'))
     a['p_DebugVATFrameIndex'] = bpy.props.BoolProperty(name='DebugVATFrame', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_DebugVATFrameIndex', default=False, update=kit.writer(stack, '_DebugVATFrameIndex'))
     a['p_VATFrameIndex'] = bpy.props.FloatProperty(name='VAT Frame Index', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_VATFrameIndex', default=0.0, min=0.0, max=1.0, update=kit.writer(stack, '_VATFrameIndex'))
-    a['p_BaseMapUVSpeed'] = bpy.props.FloatVectorProperty(name='BaseMap UV Speed', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_BaseMapUVSpeed', size=4, default=(0.0, 0.0, 0.0, 0.0,), update=kit.writer(stack, '_BaseMapUVSpeed'))
+    a['p_BaseMapUVSpeed'] = bpy.props.FloatVectorProperty(name='MainTexUVSpeed(XY:By Time,ZW:By Custom1.X)', description='主图的 UV 滚动速度(UV 单位,正负决定方向)。前两个数按时间滚动,后两个数按粒子的自定义数据滚动(需要打开「Use In Particle」)。\nX: 按时间沿 U(横向)滚动:每秒滚动多少。\nY: 按时间沿 V(纵向)滚动:每秒滚动多少。\nZ: 按粒子自定义数据 Custom1.X 沿 U 滚动:Custom1.X 每增加 1 滚动多少。\nW: 按粒子自定义数据 Custom1.X 沿 V 滚动:Custom1.X 每增加 1 滚动多少。\n_BaseMapUVSpeed', size=4, default=(0.0, 0.0, 0.0, 0.0,), update=kit.writer(stack, '_BaseMapUVSpeed'))
     a['p_EmissionMapUVSpeed'] = bpy.props.FloatVectorProperty(name='EmissionMap UV Speed', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_EmissionMapUVSpeed', size=4, default=(0.0, 0.0, 0.0, 0.0,), update=kit.writer(stack, '_EmissionMapUVSpeed'))
     a['p_EmissionAlphaBrightBreath'] = bpy.props.BoolProperty(name='Emission呼吸（A）', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_EmissionAlphaBrightBreath', default=False, update=kit.writer(stack, '_EmissionAlphaBrightBreath'))
     a['p_EmissionAlphaBrightBreathSpeed'] = bpy.props.FloatProperty(name='Emission呼吸速度', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_EmissionAlphaBrightBreathSpeed', default=1.0, update=kit.writer(stack, '_EmissionAlphaBrightBreathSpeed'))
@@ -696,6 +689,7 @@ def annotations(kit, stack):
     a['p_DisableSelfShadow'] = bpy.props.BoolProperty(name='Disable Self Shadow', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_DisableSelfShadow', default=False, update=kit.writer(stack, '_DisableSelfShadow'))
     a['p_EnableCharacterVFX'] = bpy.props.BoolProperty(name='Character VFX', description='角色特效叠层总开关:在角色表面叠一层可滚动的特效图(能量纹、液态流动),并支持溶解和菲涅尔边缘色;参数集中在下面的「VFX」几项。\n_EnableCharacterVFX', default=False, update=kit.writer(stack, '_EnableCharacterVFX'))
     a['p_UseMask'] = bpy.props.BoolProperty(name='Use Mask (只影响Alpha)', description='遮罩开关:打开后用「Mask Tex」再乘一次透明度,用来把特效限定在某个形状里;遮罩不影响颜色时只管透明度。\n_UseMask', default=False, update=kit.writer(stack, '_UseMask'))
+    a['p_UseBlend'] = bpy.props.BoolProperty(name='Use Blend', description='混合层开关:打开后在主图上再叠一层「混合图」的颜色(第二层纹理),两层颜色相加。\n_UseBlend', default=False, update=kit.writer(stack, '_UseBlend'))
     a['p_UseDisturb'] = bpy.props.BoolProperty(name='Use Disturb', description='扰动开关:打开后用「扰动图」把主图、遮罩、混合图的 UV 推歪,做出热浪、水波、流体扭曲的效果;各层受影响的程度由它们各自的「Use Disturb」滑条决定。\n_UseDisturb', default=False, update=kit.writer(stack, '_UseDisturb'))
     a['p_UseFresnel'] = bpy.props.BoolProperty(name='Use Fresnel', description='菲涅尔开关:打开后特效在轮廓边缘(或正对镜头处)染上「Fresnel Color」,并可以影响不透明度,做出边缘发光或中空的感觉。\n_UseFresnel', default=False, update=kit.writer(stack, '_UseFresnel'))
     a['p_VFXColor'] = bpy.props.FloatVectorProperty(name='VFX Color', description='特效叠层的主色(HDR,可以超过 1):乘在特效主图上,决定特效是什么颜色、多亮。\nA: 特效整体不透明度,再乘上「VFX Color Alpha」。\n_VFXColor', size=4, subtype='COLOR_GAMMA', min=0.0, max=1.0, default=(1.0, 1.0, 1.0, 1.0,), update=kit.writer(stack, '_VFXColor'))
@@ -711,8 +705,6 @@ def annotations(kit, stack):
     a['p_VFXFresnelPower'] = bpy.props.FloatProperty(name='Fresnel Power(Default:1)', description='菲涅尔的衰减指数:1 是最自然的过渡,越大边缘色带越宽、越往中间铺开(中心只剩正对镜头那一小点)。\n_VFXFresnelPower', default=1.0, min=1.0, max=100.0, update=kit.writer(stack, '_VFXFresnelPower'))
     a['p_VFXFresnelFlip'] = bpy.props.BoolProperty(name='Fresnel Flip', description='翻转菲涅尔:关闭时是边缘强中间弱,打开后是中间强边缘弱。\n_VFXFresnelFlip', default=False, update=kit.writer(stack, '_VFXFresnelFlip'))
     a['p_SpecialDissolveScheduleOffset'] = bpy.props.FloatProperty(name='Dissolve Schedule Offset', description='溶解进度:0 = 特效层完整显示,往上调就按混合图 R 通道从暗到亮逐步溶解掉,1 左右基本消失,最大 2;溶解边缘会发「Fresnel Color」的颜色。做溶解动画就是给这个值打关键帧。\n_SpecialDissolveScheduleOffset', default=0.0, min=0.0, max=2.0, update=kit.writer(stack, '_SpecialDissolveScheduleOffset'))
-    a['p_BlendMode'] = bpy.props.FloatProperty(name='Blend Type', description='混合方式(只在半透明时有意义):Alpha = 普通透明,按透明度叠在后面的画面上;Additive = 叠加发光,颜色(先乘透明度)直接加到后面画面上,越叠越亮,适合火花、光效;Premultiply = 预乘透明,颜色已乘过透明度,介于前两者之间。\n_BlendMode', default=0.0, update=kit.writer(stack, '_BlendMode'))
-    a['c_BlendMode'] = kit.choice('p_BlendMode', 'Blend Type', '混合方式(只在半透明时有意义):Alpha = 普通透明,按透明度叠在后面的画面上;Additive = 叠加发光,颜色(先乘透明度)直接加到后面画面上,越叠越亮,适合火花、光效;Premultiply = 预乘透明,颜色已乘过透明度,介于前两者之间。\n_BlendMode', ((0.0, 'Alpha'), (1.0, 'Additive'), (4.0, 'Premultiply'),))
     a['p_DisableVertColor'] = bpy.props.BoolProperty(name='Disable VertColor', description='忽略顶点色:关闭时模型或粒子的顶点颜色会乘进特效的颜色和透明度(粒子系统常靠它做淡入淡出);打开则完全不受顶点色影响。\n_DisableVertColor', default=False, update=kit.writer(stack, '_DisableVertColor'))
     a['p_InParticle'] = bpy.props.BoolProperty(name='Use In Particle', description='用在粒子上:打开表示材质挂在粒子系统里,可以读粒子第二套 UV 里的自定义数据(Custom1.X、Custom1.Y)去驱动「按自定义数据」的滚动;关闭则这些自定义数据当 0,用于普通模型。\n_InParticle', default=True, update=kit.writer(stack, '_InParticle'))
     a['p_VertCameraOffset'] = bpy.props.FloatProperty(name='顶点向相机偏移(单位米)', description='沿视线把整个模型往镜头方向推近的距离(米):不改变大小,只改变深度,用来让特效不被别的面遮住或穿插;负数往远处推。\n_VertCameraOffset', default=0.0, update=kit.writer(stack, '_VertCameraOffset'))
@@ -720,12 +712,14 @@ def annotations(kit, stack):
     a['p_TintColorIntensity'] = bpy.props.FloatProperty(name='Tint Color Intensity (Default 1)', description='颜色亮度倍率(1 – 100):大于 1 让特效发出超过画面白点的强光,配合后处理泛光会出光晕。\n_TintColorIntensity', default=1.0, min=1.0, max=100.0, update=kit.writer(stack, '_TintColorIntensity'))
     a['p_TintColorAlpha'] = bpy.props.FloatProperty(name='Tint Color Alpha (Default 1)', description='不透明度倍率(0 – 10):大于 1 能把偏淡的图补得更实,但仍会被限制在最大不透明。\n_TintColorAlpha', default=1.0, min=0.0, max=10.0, update=kit.writer(stack, '_TintColorAlpha'))
     a['p_UseMainTexAsAlpha'] = bpy.props.BoolProperty(name='UseMainTexAsAlpha', description='主图 R 通道当透明度:打开后主图只用 R(灰度)决定哪里显示,颜色不再取自主图而由「TintColor」决定;适合灰度的流光、光斑图案。\n_UseMainTexAsAlpha', default=True, update=kit.writer(stack, '_UseMainTexAsAlpha'))
-    a['p_MainTexUseDisturb'] = bpy.props.FloatProperty(name='Main Tex Use Disturb', description='主图受扰动的程度:0 = 完全不受扰动图影响,1 = 完全跟着扰动图扭曲。\n_MainTexUseDisturb', default=1.0, min=0.0, max=1.0, update=kit.writer(stack, '_MainTexUseDisturb'))
-    a['p_MainTexUVSpeed'] = bpy.props.FloatVectorProperty(name='MainTexUVSpeed(XY:By Time,ZW:By Custom1.X)', description='主图的 UV 滚动速度(UV 单位,正负决定方向)。前两个数按时间滚动,后两个数按粒子的自定义数据滚动(需要打开「Use In Particle」)。\nX: 按时间沿 U(横向)滚动:每秒滚动多少。\nY: 按时间沿 V(纵向)滚动:每秒滚动多少。\nZ: 按粒子自定义数据 Custom1.X 沿 U 滚动:Custom1.X 每增加 1 滚动多少。\nW: 按粒子自定义数据 Custom1.X 沿 V 滚动:Custom1.X 每增加 1 滚动多少。\n_MainTexUVSpeed', size=4, default=(0.0, 0.0, 0.0, 0.0,), update=kit.writer(stack, '_MainTexUVSpeed'))
+    a['p_BaseMapUseDisturb'] = bpy.props.FloatProperty(name='Main Tex Use Disturb', description='主图受扰动的程度:0 = 完全不受扰动图影响,1 = 完全跟着扰动图扭曲。\n_BaseMapUseDisturb', default=1.0, min=0.0, max=1.0, update=kit.writer(stack, '_BaseMapUseDisturb'))
     a['p_UseMaskTexAsAlpha'] = bpy.props.BoolProperty(name='UseMaskTexAsAlpha', description='遮罩 R 通道当透明度:打开后遮罩只用 R 决定显示范围,不改变颜色;关闭则用遮罩的 A 当透明度,并让遮罩的颜色也乘到特效上。\n_UseMaskTexAsAlpha', default=True, update=kit.writer(stack, '_UseMaskTexAsAlpha'))
     a['p_MaskTexUseDisturb'] = bpy.props.FloatProperty(name='Mask Tex Use Disturb', description='遮罩受扰动的程度:0 = 不受扰动图影响,1 = 完全跟着扰动图扭曲。\n_MaskTexUseDisturb', default=0.0, min=0.0, max=1.0, update=kit.writer(stack, '_MaskTexUseDisturb'))
     a['p_MaskTexUVSpeed'] = bpy.props.FloatVectorProperty(name='MaskTaexUVSpeed(XY:By Time,ZW:By Custom1.Y)', description='遮罩的 UV 滚动速度(UV 单位)。前两个数按时间滚动,后两个数按粒子自定义数据滚动(需要打开「Use In Particle」)。\nX: 按时间沿 U(横向)滚动:每秒滚动多少。\nY: 按时间沿 V(纵向)滚动:每秒滚动多少。\nZ: 按粒子自定义数据 Custom1.Y 沿 U 滚动:Custom1.Y 每增加 1 滚动多少。\nW: 按粒子自定义数据 Custom1.Y 沿 V 滚动:Custom1.Y 每增加 1 滚动多少。\n_MaskTexUVSpeed', size=4, default=(0.0, 0.0, 0.0, 0.0,), update=kit.writer(stack, '_MaskTexUVSpeed'))
     a['p_MaskTexUVRotateMat'] = bpy.props.FloatVectorProperty(name='MaskTexUVRotateMat', description='遮罩图的 UV 旋转(绕图的中心 0.5, 0.5):四个数是 2×2 旋转矩阵,不是角度。要转 θ 度就填 (cosθ, sinθ, −sinθ, cosθ);默认 (1, 0, 0, 1) = 不旋转;四个数整体缩小还会把图案放大。\nX: 新 U 里 U 的系数(旋转时 = cosθ)。\nY: 新 V 里 U 的系数(旋转时 = sinθ)。\nZ: 新 U 里 V 的系数(旋转时 = −sinθ)。\nW: 新 V 里 V 的系数(旋转时 = cosθ)。\n_MaskTexUVRotateMat', size=4, default=(1.0, 0.0, 0.0, 1.0,), update=kit.writer(stack, '_MaskTexUVRotateMat'))
+    a['p_BlendTexUseDisturb'] = bpy.props.FloatProperty(name='Blend Tex Use Disturb', description='混合图受扰动的程度:0 = 不受扰动图影响,1 = 完全跟着扰动图扭曲。\n_BlendTexUseDisturb', default=0.0, min=0.0, max=1.0, update=kit.writer(stack, '_BlendTexUseDisturb'))
+    a['p_BlendTexUVSpeed'] = bpy.props.FloatVectorProperty(name='BlendTexUVSpeed(XY:By Time,ZW:By Custom1.Y)', description='混合图的 UV 滚动速度(UV 单位)。前两个数按时间滚动,后两个数按粒子自定义数据滚动(需要打开「Use In Particle」)。\nX: 按时间沿 U(横向)滚动:每秒滚动多少。\nY: 按时间沿 V(纵向)滚动:每秒滚动多少。\nZ: 按粒子自定义数据 Custom1.Y 沿 U 滚动:Custom1.Y 每增加 1 滚动多少。\nW: 按粒子自定义数据 Custom1.Y 沿 V 滚动:Custom1.Y 每增加 1 滚动多少。\n_BlendTexUVSpeed', size=4, default=(0.0, 0.0, 0.0, 0.0,), update=kit.writer(stack, '_BlendTexUVSpeed'))
+    a['p_BlendTexUVRotateMat'] = bpy.props.FloatVectorProperty(name='BlendTexUVRotateMat', description='混合图的 UV 旋转(绕图的中心):四个数是 2×2 旋转矩阵,不是角度。要转 θ 度就填 (cosθ, sinθ, −sinθ, cosθ);默认 (1, 0, 0, 1) = 不旋转。\nX: 新 U 里 U 的系数(旋转时 = cosθ)。\nY: 新 V 里 U 的系数(旋转时 = sinθ)。\nZ: 新 U 里 V 的系数(旋转时 = −sinθ)。\nW: 新 V 里 V 的系数(旋转时 = cosθ)。\n_BlendTexUVRotateMat', size=4, default=(1.0, 0.0, 0.0, 1.0,), update=kit.writer(stack, '_BlendTexUVRotateMat'))
     a['p_BlendTint'] = bpy.props.FloatVectorProperty(name='BlendTint', description='混合图的染色(HDR):RGB 乘在混合图的颜色上,A 乘在这层的不透明度上。\nA: 这层颜色的不透明度倍率。\n_BlendTint', size=4, subtype='COLOR_GAMMA', min=0.0, soft_max=1.0, default=(1.0, 1.0, 1.0, 1.0,), update=kit.writer(stack, '_BlendTint'))
     a['p_Bi_Disturb'] = bpy.props.BoolProperty(name='Disturbe in 2 Direction', description='双向扰动:关闭时扰动图的 0 到 1 只往一个方向推;打开后变成 −1 到 1,灰色(0.5)处不推,偏白和偏黑分别往相反方向推,扭曲更自然。\n_Bi_Disturb', default=False, update=kit.writer(stack, '_Bi_Disturb'))
     a['p_DisturbTex1Normal'] = bpy.props.BoolProperty(name='Disturb Tex1 is Normal', description='扰动图当法线图用:打开后读 A、G 通道当横向、纵向的扰动方向(像法线图一样 0.5 灰 = 不推),不再读 R;关闭则读 R 通道当推的量。\n_DisturbTex1Normal', default=False, update=kit.writer(stack, '_DisturbTex1Normal'))
@@ -758,8 +752,6 @@ def annotations(kit, stack):
     a['p_ColorAdjustmentRimColor'] = bpy.props.FloatVectorProperty(name='Color Adjustment Rim Color', description='调色边缘光的颜色。\n_ColorAdjustmentRimColor', size=4, subtype='COLOR_GAMMA', min=0.0, max=1.0, default=(1.0, 1.0, 1.0, 1.0,), update=kit.writer(stack, '_ColorAdjustmentRimColor'))
     a['p_OutlineColorBrightness'] = bpy.props.FloatProperty(name='Outline Color Brightness', description='描边相对固有色的明暗:描边色 = 固有色 × 这个值。0.5 是暗一半,越小描边越黑,1 = 和固有色一样亮。\n_OutlineColorBrightness', default=0.5, min=0.0, max=1.0, update=kit.writer(stack, '_OutlineColorBrightness'))
     a['p_OutlineColorSaturation'] = bpy.props.FloatProperty(name='Outline Color Saturation', description='描边的饱和度:1 与固有色一致,大于 1 描边颜色更浓更艳(常用 1.5 – 2,让深色描边带一点颜色),小于 1 偏灰。\n_OutlineColorSaturation', default=1.5, min=0.0, max=2.0, update=kit.writer(stack, '_OutlineColorSaturation'))
-    a['p_Cull'] = bpy.props.FloatProperty(name='Render Face', description='渲染模型的哪一面:Front 只画正面(默认),Back 只画背面,Both 双面都画;薄布、片状飘带这类要看到两面的模型选 Both。\n_Cull', default=2.0, update=kit.writer(stack, '_Cull'))
-    a['c_Cull'] = kit.choice('p_Cull', 'Render Face', '渲染模型的哪一面:Front 只画正面(默认),Back 只画背面,Both 双面都画;薄布、片状飘带这类要看到两面的模型选 Both。\n_Cull', ((0.0, 'Both'), (1.0, 'Back'), (2.0, 'Front'),))
     a['p_Responsive'] = bpy.props.FloatProperty(name='Responsive Transparent', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_Responsive', default=0.0, update=kit.writer(stack, '_Responsive'))
     a['c_Responsive'] = kit.choice('p_Responsive', 'Responsive Transparent', '游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_Responsive', ((0.0, 'NormalTransparent'), (1.0, 'ResponsiveTransparent'),))
     a['p_EnableTransparentMV'] = bpy.props.BoolProperty(name='Enable Transparent MV', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_EnableTransparentMV', default=False, update=kit.writer(stack, '_EnableTransparentMV'))
@@ -773,7 +765,7 @@ def annotations(kit, stack):
     a['c_OffsetUVSet'] = kit.choice('p_OffsetUVSet', 'Vertex Offset UV Set', '游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_OffsetUVSet', ((0.0, 'UV0'), (1.0, 'UV1'),))
     a['p_OffsetMaskSpeed'] = bpy.props.FloatVectorProperty(name='Offset Mask Speed(XY: By Time,ZW:By Custom)', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_OffsetMaskSpeed', size=4, default=(0.0, 0.0, 0.0, 0.0,), update=kit.writer(stack, '_OffsetMaskSpeed'))
     a['p_OffsetMaskPower'] = bpy.props.FloatProperty(name='Offset Mask Power', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_OffsetMaskPower', default=0.0, min=0.0, max=5.0, update=kit.writer(stack, '_OffsetMaskPower'))
-    a['p_MainTexUseFlowmap'] = bpy.props.BoolProperty(name='Main Tex Use Flowmap', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_MainTexUseFlowmap', default=False, update=kit.writer(stack, '_MainTexUseFlowmap'))
+    a['p_BaseMapUseFlowmap'] = bpy.props.BoolProperty(name='Main Tex Use Flowmap', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_BaseMapUseFlowmap', default=False, update=kit.writer(stack, '_BaseMapUseFlowmap'))
     a['p_UseHeightColorGradient'] = bpy.props.BoolProperty(name='Use Height Color Gradient', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_UseHeightColorGradient', default=False, update=kit.writer(stack, '_UseHeightColorGradient'))
     a['p_HeightColorGradientColor'] = bpy.props.FloatVectorProperty(name='第一套Color', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_HeightColorGradientColor', size=4, subtype='COLOR_GAMMA', min=0.0, soft_max=1.0, default=(1.85, 1.85, 1.85, 1.0,), update=kit.writer(stack, '_HeightColorGradientColor'))
     a['p_HeightColorGradientLocationDown'] = bpy.props.FloatProperty(name='底部', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_HeightColorGradientLocationDown', default=1.42, update=kit.writer(stack, '_HeightColorGradientLocationDown'))
@@ -787,7 +779,7 @@ def annotations(kit, stack):
     a['p_HeightColorGradientSmooth2'] = bpy.props.FloatProperty(name='过渡', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_HeightColorGradientSmooth2', default=0.3, min=0.01, max=0.8, update=kit.writer(stack, '_HeightColorGradientSmooth2'))
     a['p_HeightColorGradientAffectColor2'] = bpy.props.FloatProperty(name='Affect Color', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_HeightColorGradientAffectColor2', default=0.0, min=0.0, max=1.0, update=kit.writer(stack, '_HeightColorGradientAffectColor2'))
     a['p_HeightColorGradientAffectAlpha2'] = bpy.props.FloatProperty(name='Affect Alpha', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_HeightColorGradientAffectAlpha2', default=0.0, min=0.0, max=1.0, update=kit.writer(stack, '_HeightColorGradientAffectAlpha2'))
-    a['p_MainTexUVRotate'] = bpy.props.FloatProperty(name='MainTexUVRotate(Degree)', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_MainTexUVRotate', default=0.0, update=kit.writer(stack, '_MainTexUVRotate'))
+    a['p_BaseMapUVRotate'] = bpy.props.FloatProperty(name='MainTexUVRotate(Degree)', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_BaseMapUVRotate', default=0.0, update=kit.writer(stack, '_BaseMapUVRotate'))
     a['p_MaskTexUVRotate'] = bpy.props.FloatProperty(name='MaskTexUVRotate(Degree)', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_MaskTexUVRotate', default=0.0, update=kit.writer(stack, '_MaskTexUVRotate'))
     a['p_UseEdgeColor'] = bpy.props.BoolProperty(name='Use EdgeColor', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_UseEdgeColor', default=False, update=kit.writer(stack, '_UseEdgeColor'))
     a['p_EdgeColor'] = bpy.props.FloatVectorProperty(name='Edge Color', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_EdgeColor', size=4, subtype='COLOR_GAMMA', min=0.0, soft_max=1.0, default=(1.0, 1.0, 1.0, 1.0,), update=kit.writer(stack, '_EdgeColor'))
@@ -803,6 +795,8 @@ def annotations(kit, stack):
     a['p_SoftBias'] = bpy.props.FloatProperty(name='Soft Bias', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_SoftBias', default=0.0, update=kit.writer(stack, '_SoftBias'))
     a['p_ExpThreshold'] = bpy.props.FloatProperty(name='Exp  Threshold', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_ExpThreshold', default=1.0, min=0.0, max=1.0, update=kit.writer(stack, '_ExpThreshold'))
     a['p_ExpIntensity'] = bpy.props.FloatProperty(name='Exp  Intensity', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_ExpIntensity', default=0.0, min=0.0, max=100.0, update=kit.writer(stack, '_ExpIntensity'))
+    a['p_UseFog'] = bpy.props.BoolProperty(name='Use Fog', description='游戏里的参数,Blender 里暂时没有对应效果,这里只记录数值,改它不会改变画面。\n_UseFog', default=False, update=kit.writer(stack, '_UseFog'))
+    a['p_IgnorePostExposure'] = bpy.props.BoolProperty(name='Ignore Post Exposure', description='不受自动曝光影响:打开(默认)时特效颜色会乘上曝光补偿,画面曝光变化时特效亮度保持不变;关闭则特效和场景一起随曝光变亮变暗。\n_IgnorePostExposure', default=True, update=kit.writer(stack, '_IgnorePostExposure'))
     a['p_ShadowLutTex'] = bpy.props.PointerProperty(type=bpy.types.Image, name='Shadow Color Lut', description='阴影色查找图:把 32×32×32 的颜色立方体横向摊成一张 1024×32 的长条图,横向分 32 格,格号对应固有色的 B,格内横轴对应 R、纵轴对应 G;查到的颜色就是这个固有色在阴影里的颜色,可以逐色定制阴影(比如肤色的阴影偏红)。\n_ShadowLutTex', update=kit.image_writer(stack, '_ShadowLutTex'))
     a['p_MetallicGlossMap'] = bpy.props.PointerProperty(type=bpy.types.Image, name='RGBA:Metal,Spec,Shadow,Smooth', description='质感打包贴图(非颜色数据,按线性画)。四个通道各管一件事,画法见下。\nR: 金属度:白 = 金属,黑 = 非金属。\nG: 高光强度:白 = 反光强,黑 = 几乎没有高光。\nB: 遮蔽:越黑的地方越容易显得暗(衣褶、缝隙里画深一点),白 = 不遮蔽。\nA: 光滑度:白 = 光滑,黑 = 粗糙。\n_MetallicGlossMap', update=kit.image_writer(stack, '_MetallicGlossMap'))
     a['p_DiffRampMap'] = bpy.props.PointerProperty(type=bpy.types.Image, name='Diffuse Ramp', description='漫反射色阶图(非颜色数据),只用中间那一行。横轴是受光量,最左是背光、最右是正对光;横轴上每一点的颜色是那档明暗的着色,饱和度越高给亮部染色越明显。\nA: 那一档受光量下「算作受光」的程度,越小越像阴影区;同一张图的 A 还会再按法线与镜头的夹角取一次,用来补偿面向镜头时的明暗。\n_DiffRampMap', update=kit.image_writer(stack, '_DiffRampMap'))
@@ -841,9 +835,6 @@ def annotations(kit, stack):
     a['p_VFXSpecialBlendTex'] = bpy.props.PointerProperty(type=bpy.types.Image, name='VFX Special Blend Tex', description='特效混合图:同时担任三个角色——给主图 UV 加扰动、做溶解的噪声、额外叠一层颜色。会按「VFX Special Param」的速度滚动。\nR: 扰动与溶解的噪声:扰动强度由「Use Blend Tex R For Disturb」决定,溶解时 R 小的地方先消失。\nG: 和 B、A 一起作为额外叠加的颜色。\nB: 和 G、A 一起作为额外叠加的颜色。\nA: 额外叠加颜色的不透明度。\n_VFXSpecialBlendTex', update=kit.image_writer(stack, '_VFXSpecialBlendTex'))
     a['t_VFXSpecialBlendTex'] = bpy.props.FloatVectorProperty(name='平铺', size=2, default=(1.0, 1.0), description='贴图平铺:图案在 UV 上横向、纵向各重复几次,1 = 铺满一次,2 = 重复两次。\n_VFXSpecialBlendTex_ST.xy', update=kit.st_writer(stack, '_VFXSpecialBlendTex'))
     a['o_VFXSpecialBlendTex'] = bpy.props.FloatVectorProperty(name='偏移', size=2, default=(0.0, 0.0), description='贴图偏移:图案在 UV 上整体平移多少,单位是 UV(1 = 平移一整张图)。\n_VFXSpecialBlendTex_ST.zw', update=kit.st_writer(stack, '_VFXSpecialBlendTex'))
-    a['p_MainTex'] = bpy.props.PointerProperty(type=bpy.types.Image, name='BaseMap', description='特效主图:特效最主要的图案,RGB 是颜色,A 是透明度(打开「UseMainTexAsAlpha」后改用 R 当透明度)。\nR: 打开「UseMainTexAsAlpha」时,R 就是透明度,颜色则只由「TintColor」决定。\nA: 透明度(没打开「UseMainTexAsAlpha」时)。\n_MainTex', update=kit.image_writer(stack, '_MainTex'))
-    a['t_MainTex'] = bpy.props.FloatVectorProperty(name='平铺', size=2, default=(1.0, 1.0), description='贴图平铺:图案在 UV 上横向、纵向各重复几次,1 = 铺满一次,2 = 重复两次。\n_MainTex_ST.xy', update=kit.st_writer(stack, '_MainTex'))
-    a['o_MainTex'] = bpy.props.FloatVectorProperty(name='偏移', size=2, default=(0.0, 0.0), description='贴图偏移:图案在 UV 上整体平移多少,单位是 UV(1 = 平移一整张图)。\n_MainTex_ST.zw', update=kit.st_writer(stack, '_MainTex'))
     a['p_BlendTex'] = bpy.props.PointerProperty(type=bpy.types.Image, name='Blend Tex', description='混合图:要额外叠上去的第二层纹理。\nR: 颜色的红分量。\nG: 颜色的绿分量。\nB: 颜色的蓝分量。\nA: 这层颜色的不透明度,同时加进整体不透明度里。\n_BlendTex', update=kit.image_writer(stack, '_BlendTex'))
     a['t_BlendTex'] = bpy.props.FloatVectorProperty(name='平铺', size=2, default=(1.0, 1.0), description='贴图平铺:图案在 UV 上横向、纵向各重复几次,1 = 铺满一次,2 = 重复两次。\n_BlendTex_ST.xy', update=kit.st_writer(stack, '_BlendTex'))
     a['o_BlendTex'] = bpy.props.FloatVectorProperty(name='偏移', size=2, default=(0.0, 0.0), description='贴图偏移:图案在 UV 上整体平移多少,单位是 UV(1 = 平移一整张图)。\n_BlendTex_ST.zw', update=kit.st_writer(stack, '_BlendTex'))
@@ -856,7 +847,7 @@ def annotations(kit, stack):
     a['p_NormalMap'] = bpy.props.PointerProperty(type=bpy.types.Image, name='法线图', description='特效用的法线图(非颜色数据),用游戏压缩格式:横向取 R 与 A 的乘积,纵向取 G。\nR: 横向凹凸(与 A 相乘)。\nG: 纵向凹凸。\nA: 和 R 相乘,参与横向凹凸。\n_NormalMap', update=kit.image_writer(stack, '_NormalMap'))
     a['t_NormalMap'] = bpy.props.FloatVectorProperty(name='平铺', size=2, default=(1.0, 1.0), description='贴图平铺:图案在 UV 上横向、纵向各重复几次,1 = 铺满一次,2 = 重复两次。\n_NormalMap_ST.xy', update=kit.st_writer(stack, '_NormalMap'))
     a['o_NormalMap'] = bpy.props.FloatVectorProperty(name='偏移', size=2, default=(0.0, 0.0), description='贴图偏移:图案在 UV 上整体平移多少,单位是 UV(1 = 平移一整张图)。\n_NormalMap_ST.zw', update=kit.st_writer(stack, '_NormalMap'))
-    a['p_BaseMap'] = bpy.props.PointerProperty(type=bpy.types.Image, name='Albedo', description='基础颜色(漫反射)贴图,决定材质的固有色。\nA: 不同材质类型里 A 的用途不同:半透明材质里是透明度;皮肤和脸里是受光遮蔽数据(值小的地方更容易落影),眼睛里是虹膜散射范围——这些地方不要把 A 当透明度去画。\n_BaseMap', update=kit.image_writer(stack, '_BaseMap'))
+    a['p_BaseMap'] = bpy.props.PointerProperty(type=bpy.types.Image, name='Albedo', description='基础颜色(漫反射)贴图,决定材质的固有色;特效材质里它是特效主图:RGB 是颜色,A 是透明度(打开「UseMainTexAsAlpha」后改用 R 当透明度)。\nR: 特效材质打开「UseMainTexAsAlpha」时,R 就是透明度,颜色则只由「TintColor」决定。\nA: 不同材质类型里 A 的用途不同:半透明材质里是透明度;皮肤和脸里是受光遮蔽数据(值小的地方更容易落影),眼睛里是虹膜散射范围——这些地方不要把 A 当透明度去画。\n_BaseMap', update=kit.image_writer(stack, '_BaseMap'))
     a['t_BaseMap'] = bpy.props.FloatVectorProperty(name='平铺', size=2, default=(1.0, 1.0), description='贴图平铺:图案在 UV 上横向、纵向各重复几次,1 = 铺满一次,2 = 重复两次。\n_BaseMap_ST.xy', update=kit.st_writer(stack, '_BaseMap'))
     a['o_BaseMap'] = bpy.props.FloatVectorProperty(name='偏移', size=2, default=(0.0, 0.0), description='贴图偏移:图案在 UV 上整体平移多少,单位是 UV(1 = 平移一整张图)。\n_BaseMap_ST.zw', update=kit.st_writer(stack, '_BaseMap'))
     a['p_BumpMap'] = bpy.props.PointerProperty(type=bpy.types.Image, name='Normal Map', description='切线空间法线贴图,用游戏导出的压缩格式:横向凹凸取 R 与 A 的乘积,纵向凹凸取 G,B 通道不用;直接用游戏法线图,不要自己重新打包。头发材质不读这张图,改读「Hair Normal Map」。\nR: 凹凸的横向分量(实际取 R × A)。\nG: 凹凸的纵向分量。\nA: 和 R 相乘,参与横向分量。\n_BumpMap', update=kit.image_writer(stack, '_BumpMap'))
@@ -957,50 +948,49 @@ def draw_Eyebrow(kit, layout, material, p):
         kit.prop(g0, p, 'p_OutlineTintColor', 'Outline Tint Color')
         kit.prop(g0, p, 'c_BackFaceNormalFlip', 'Back Face Normal Flip')
         kit.prop(g0, p, 'p_FBXRotationFix', 'FBX -90 Z Rotation Fix (OTW col0/col1 swap)')
-        kit.prop(g0, p, 'p_VFXParams0', 'VFX Params0 (xyz = 角色位, w = 时间)')
-    g1 = kit.group(root, p, 'PBR 基础', 'PBR 基础', 0, None, True)
+    g1 = kit.group(root, p, 'State', 'State', 0, None, True)
     if g1 is not None:
-        kit.texture(g1, p, 'p_MetallicGlossMap', 'RGBA:Metal,Spec,Shadow,Smooth', None, None)
-        kit.prop(g1, p, 'p_UseMetallicGlossMap', 'Use MetallicGlossMap')
-        kit.prop(g1, p, 'p_Metallic', 'Metallic')
-        kit.prop(g1, p, 'p_Specular', 'Specular Scale')
-        kit.prop(g1, p, 'p_Smoothness', 'Smoothness')
-    g2 = kit.group(root, p, '自发光', '自发光', 0, None, True)
+        kit.prop(g1, p, 'c_Cull', 'Render Face')
+    g2 = kit.group(root, p, 'PBR 基础', 'PBR 基础', 0, None, True)
     if g2 is not None:
-        kit.prop(g2, p, 'p_EmissionBrightness', 'Emission Brightness')
-    g3 = kit.group(root, p, 'Ramp', 'Ramp', 0, None, True)
+        kit.texture(g2, p, 'p_MetallicGlossMap', 'RGBA:Metal,Spec,Shadow,Smooth', None, None)
+        kit.prop(g2, p, 'p_UseMetallicGlossMap', 'Use MetallicGlossMap')
+        kit.prop(g2, p, 'p_Metallic', 'Metallic')
+        kit.prop(g2, p, 'p_Specular', 'Specular Scale')
+        kit.prop(g2, p, 'p_Smoothness', 'Smoothness')
+    g3 = kit.group(root, p, '自发光', '自发光', 0, None, True)
     if g3 is not None:
-        kit.texture(g3, p, 'p_DiffRampMap', 'Diffuse Ramp', None, None)
-        kit.prop(g3, p, 'p_UseDiffRampMap', 'Diffuse Ramp')
-    g4 = kit.group(root, p, '阴影色', '阴影色', 0, None, True)
+        kit.prop(g3, p, 'p_EmissionBrightness', 'Emission Brightness')
+    g4 = kit.group(root, p, 'Ramp', 'Ramp', 0, None, True)
     if g4 is not None:
-        kit.texture(g4, p, 'p_ShadowLutTex', 'Shadow Color Lut', None, None)
-        kit.prop(g4, p, 'p_UseShadowLutTex', 'Use Shadow Color LUT Tex')
-        kit.prop(g4, p, 'p_ShadowColorBrightness', 'Shadow Color Brightness')
-        kit.prop(g4, p, 'p_ShadowColorSaturation', 'Shadow Color Saturation')
-    g5 = kit.group(root, p, '眼睛 Matcap', '眼睛 Matcap', 0, None, True)
+        kit.texture(g4, p, 'p_DiffRampMap', 'Diffuse Ramp', None, None)
+        kit.prop(g4, p, 'p_UseDiffRampMap', 'Diffuse Ramp')
+    g5 = kit.group(root, p, '阴影色', '阴影色', 0, None, True)
     if g5 is not None:
-        kit.texture(g5, p, 'p_MatcapTex', 'Matcap', None, None)
-        kit.prop(g5, p, 'p_UseMatcap', 'Use Matcap')
-        kit.prop(g5, p, 'p_EyeHighLight', 'Eye High Light')
-        kit.prop(g5, p, 'p_MatcapNormalScale', 'Matcap Normal Scale')
-        kit.prop(g5, p, 'p_MatcapColor', 'Matcap Color')
-        kit.prop(g5, p, 'p_EyeHighLightColor', 'High Light Color')
-        kit.prop(g5, p, 'p_EyeScatteringColor', 'Scattering Color')
-        kit.prop(g5, p, 'p_EyeTintColor', 'Eye Tint Color')
-    g6 = kit.group(root, p, '视差', '视差', 0, None, True)
+        kit.texture(g5, p, 'p_ShadowLutTex', 'Shadow Color Lut', None, None)
+        kit.prop(g5, p, 'p_UseShadowLutTex', 'Use Shadow Color LUT Tex')
+        kit.prop(g5, p, 'p_ShadowColorBrightness', 'Shadow Color Brightness')
+        kit.prop(g5, p, 'p_ShadowColorSaturation', 'Shadow Color Saturation')
+    g6 = kit.group(root, p, '眼睛 Matcap', '眼睛 Matcap', 0, None, True)
     if g6 is not None:
-        kit.prop(g6, p, 'p_ParallaxScale', 'Parallax Scale')
-    g7 = kit.group(root, p, '捏人染色', '捏人染色', 0, 'p_AvatarCustomizeEnable', True)
+        kit.texture(g6, p, 'p_MatcapTex', 'Matcap', None, None)
+        kit.prop(g6, p, 'p_UseMatcap', 'Use Matcap')
+        kit.prop(g6, p, 'p_EyeHighLight', 'Eye High Light')
+        kit.prop(g6, p, 'p_MatcapNormalScale', 'Matcap Normal Scale')
+        kit.prop(g6, p, 'p_MatcapColor', 'Matcap Color')
+        kit.prop(g6, p, 'p_EyeHighLightColor', 'High Light Color')
+        kit.prop(g6, p, 'p_EyeScatteringColor', 'Scattering Color')
+        kit.prop(g6, p, 'p_EyeTintColor', 'Eye Tint Color')
+    g7 = kit.group(root, p, '视差', '视差', 0, None, True)
     if g7 is not None:
-        pass
-    g8 = kit.group(root, p, '描边', '描边', 0, None, True)
+        kit.prop(g7, p, 'p_ParallaxScale', 'Parallax Scale')
+    g8 = kit.group(root, p, '捏人染色', '捏人染色', 0, 'p_AvatarCustomizeEnable', True)
     if g8 is not None:
-        kit.prop(g8, p, 'p_OutlineColorBrightness', 'Outline Color Brightness')
-        kit.prop(g8, p, 'p_OutlineColorSaturation', 'Outline Color Saturation')
-    g9 = kit.group(root, p, 'State', 'State', 0, None, True)
+        pass
+    g9 = kit.group(root, p, '描边', '描边', 0, None, True)
     if g9 is not None:
-        kit.prop(g9, p, 'c_Cull', 'Render Face')
+        kit.prop(g9, p, 'p_OutlineColorBrightness', 'Outline Color Brightness')
+        kit.prop(g9, p, 'p_OutlineColorSaturation', 'Outline Color Saturation')
 
 def draw_Eyes(kit, layout, material, p):
     root = layout
@@ -1290,7 +1280,7 @@ def draw_Face(kit, layout, material, p):
         kit.prop(u12, p, 'p_VFXFresnelFlip', 'Fresnel Flip')
         kit.prop(u12, p, 'p_SpecialDissolveScheduleOffset', 'Dissolve Schedule Offset')
         kit.separator(u12)
-        kit.prop(u12, p, 'p_BaseMapUVSpeed', 'BaseMap UV Speed')
+        kit.prop(u12, p, 'p_BaseMapUVSpeed', 'MainTexUVSpeed(XY:By Time,ZW:By Custom1.X)')
         kit.prop(u12, p, 'p_EmissionMapUVSpeed', 'EmissionMap UV Speed')
         kit.prop(u12, p, 'p_EmissionAlphaBrightBreath', 'Emission呼吸（A）')
         if not (not p.p_EmissionAlphaBrightBreath):
@@ -1590,7 +1580,7 @@ def draw_Fur(kit, layout, material, p):
             kit.prop(u10, p, 'c_VFXBlendUVSet', 'Blend UV Set')
         kit.prop(u10, p, 'p_VFXFresnelUseNormalMap', 'Fresnel Use Normal Map')
         kit.separator(u10)
-        kit.prop(u10, p, 'p_BaseMapUVSpeed', 'BaseMap UV Speed')
+        kit.prop(u10, p, 'p_BaseMapUVSpeed', 'MainTexUVSpeed(XY:By Time,ZW:By Custom1.X)')
         if not (not p.p_UseEmission):
             kit.prop(u10, p, 'p_EmissionMapUVSpeed', 'EmissionMap UV Speed')
         if not (not p.p_UseEmission):
@@ -1849,7 +1839,7 @@ def draw_Hair(kit, layout, material, p):
         kit.prop(u13, p, 'p_VFXFresnelFlip', 'Fresnel Flip')
         kit.prop(u13, p, 'p_SpecialDissolveScheduleOffset', 'Dissolve Schedule Offset')
         kit.separator(u13)
-        kit.prop(u13, p, 'p_BaseMapUVSpeed', 'BaseMap UV Speed')
+        kit.prop(u13, p, 'p_BaseMapUVSpeed', 'MainTexUVSpeed(XY:By Time,ZW:By Custom1.X)')
         kit.prop(u13, p, 'p_EmissionMapUVSpeed', 'EmissionMap UV Speed')
         kit.prop(u13, p, 'p_EmissionAlphaBrightBreath', 'Emission呼吸（A）')
         if not (not p.p_EmissionAlphaBrightBreath):
@@ -2325,7 +2315,7 @@ def draw_Standard(kit, layout, material, p):
         kit.prop(u14, p, 'p_VFXFresnelFlip', 'Fresnel Flip')
         kit.prop(u14, p, 'p_SpecialDissolveScheduleOffset', 'Dissolve Schedule Offset')
         kit.separator(u14)
-        kit.prop(u14, p, 'p_BaseMapUVSpeed', 'BaseMap UV Speed')
+        kit.prop(u14, p, 'p_BaseMapUVSpeed', 'MainTexUVSpeed(XY:By Time,ZW:By Custom1.X)')
         if not (not p.p_UseEmission):
             kit.prop(u14, p, 'p_EmissionMapUVSpeed', 'EmissionMap UV Speed')
         if not (not p.p_UseEmission):
@@ -2388,10 +2378,10 @@ def draw_VFX(kit, layout, material, p):
         kit.prop(g0, p, 'p_TintColorAlpha', 'Tint Color Alpha (Default 1)')
     g1 = kit.group(root, p, 'Main_Tex_Properties', 'Main Tex Properties', 12, None, True)
     if g1 is not None:
-        kit.texture(g1, p, 'p_MainTex', 'BaseMap', 't_MainTex', 'o_MainTex')
-        kit.prop(g1, p, 'p_MainTexUseDisturb', 'Main Tex Use Disturb')
+        kit.texture(g1, p, 'p_BaseMap', 'Albedo', 't_BaseMap', 'o_BaseMap')
+        kit.prop(g1, p, 'p_BaseMapUseDisturb', 'Main Tex Use Disturb')
         kit.prop(g1, p, 'p_UseMainTexAsAlpha', 'UseMainTexAsAlpha')
-        kit.prop(g1, p, 'p_MainTexUVSpeed', 'MainTexUVSpeed(XY:By Time,ZW:By Custom1.X)')
+        kit.prop(g1, p, 'p_BaseMapUVSpeed', 'MainTexUVSpeed(XY:By Time,ZW:By Custom1.X)')
         g2 = kit.group(g1, p, 'Main_Tex_Properties/Use_Mask__只影响Alpha_', 'Use Mask (只影响Alpha)', 6, 'p_UseMask', False)
         if g2 is not None:
             kit.texture(g2, p, 'p_MaskTex', 'Mask Tex', 't_MaskTex', 'o_MaskTex')
@@ -2451,8 +2441,8 @@ def draw_VFX(kit, layout, material, p):
         kit.prop(u8, p, 'c_Responsive', 'Responsive Transparent')
         kit.prop(u8, p, 'p_EnableTransparentMV', 'Enable Transparent MV')
         kit.label(u8, 'Main Tex Properties')
-        kit.prop(u8, p, 'p_MainTexUseFlowmap', 'Main Tex Use Flowmap')
-        kit.prop(u8, p, 'p_MainTexUVRotate', 'MainTexUVRotate(Degree)')
+        kit.prop(u8, p, 'p_BaseMapUseFlowmap', 'Main Tex Use Flowmap')
+        kit.prop(u8, p, 'p_BaseMapUVRotate', 'MainTexUVRotate(Degree)')
         kit.prop(u8, p, 'c_MainUVSet', 'Main UV Set')
         kit.label(u8, 'Use Mask (只影响Alpha)')
         kit.prop(u8, p, 'p_MaskTexUVRotate', 'MaskTexUVRotate(Degree)')

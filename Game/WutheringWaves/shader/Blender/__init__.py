@@ -1,6 +1,6 @@
 """Ruri Blender 材质栈运行时(生成物,勿手改)。
 
-本平台产物同批同 stamp(32e12c0c98fc61fc):每个生成栈一个 <栈名>.blend(模板节点组库,codegen 期
+本平台产物同批同 stamp(c6f26dc4c12f2460):每个生成栈一个 <栈名>.blend(模板节点组库,codegen 期
 headless 物化),外加包清单 RuriManifest.json(管线映射 pipeline + 全部栈清单 stacks;导入时把
 stacks 载入为 MANIFESTS,每条自带它的 blend 文件名与组名单),外加**全平台唯一的**本文件
 (平台 ruri_wutheringwaves 的包入口)—— 运行时。
@@ -36,6 +36,8 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'RuriManifest
     MANIFESTS = json.load(manifest_stream)['stacks']
 
 OWN_SAMPLER = 'TEXTURE'
+OWN_SAMPLER_KEY = 'ruri_own_sampler'
+RENDER_FOOTPRINT_ATTRIBUTE = 'ruri_render_pixel_footprint'
 OVERLAY_OUTPUT_PREFIX = '__overlay__'
 OWN_SAMPLER_LENDER_SEPARATOR = ':'
 OWN_SAMPLER_WRAPS = ('repeat', 'clamp', 'mirror', 'mirroronce')
@@ -474,9 +476,9 @@ class G:
         (EEVEE 先翻 T 再用翻过的 N 叉出 B;Cycles 用原样的基算完再整个取反),T 与 B 同乘 VFACE
         翻回原样,与 surface_normal 同一个口径。
 
-        w 取的是 **Unity 口径**,不是 Blender 口径:段图把 tangentWS 先换到 Unity 空间
+        w 取的是 **宿主口径**,不是 Blender 口径:段图把 tangentWS 先换到 宿主空间
         (WORLD→OBJECT 的 VectorTransform + Y/Z 对调)**再**做 cross(N,T)*w。那次换轴是反射
-        (det = -1),叉积随之反号 ⇒ w_unity = -w_blender。所以这里反解写 cross(T,N):
+        (det = -1),叉积随之反号 ⇒ w_host = -w_blender。所以这里反解写 cross(T,N):
         w = sign(dot(cross(T,N), B)) == -sign(dot(cross(N,T), B))。
         判据不是推导:在生成的段组里从 input_tangentWS 走一遍,第一跳就是那个
         WORLD→OBJECT 的 VectorTransform,第三跳 CombineXYZ 之后才 CROSS_PRODUCT。
@@ -567,7 +569,7 @@ def _linear_to_srgb(c):
 
 
 def _srgb_to_linear(c):
-    """Unity 上传材质 Color 属性时做的那一次线性化(GammaToLinearSpace 逐字:≥1 走 2.2 次幂,
+    """宿主上传材质 Color 属性时做的那一次线性化(GammaToLinearSpace 逐字:≥1 走 2.2 次幂,
     HDR 颜色的超一值域正靠这一支)。清单的 srgb_params 说哪些属性要过这里。"""
     c = float(c)
     if c <= 0.04045:
@@ -634,6 +636,14 @@ def _fix_two_channel_layout(real):
         print('[ruri-uber] {0} 通道布局检测失败: {1}'.format(real.name, exc), flush=True)
 
 
+def _image_nodes(tree, with_groups=False):
+    """树里图节点(with_groups 时连同组实例)的快照。换图与换采样器会在图节点的坐标口前拆建寻址子图(_address),边走
+    tree.nodes 边换,宿主的节点迭代器当场失效(pyrna_prop_collection_iter_next → NodeTree_nodes_next → rna_Node_refine
+    访问违例);图节点与组实例自己从不被拆,所以先取它们的快照再逐个换。"""
+    kinds = ('TEX_IMAGE', 'GROUP') if with_groups else ('TEX_IMAGE',)
+    return [node for node in tree.nodes if node.type in kinds]
+
+
 def _swap_image(node, real, images):
     # 色彩空间跟着占位图走(生成期按真源 .meta 定死);先比后写,见 _set_colorspace。
     non_color = node.image is not None and node.image.colorspace_settings.name == 'Non-Color'
@@ -666,8 +676,7 @@ def _retire_materials(replaced, doomed=()):
         new.name = name
 
 
-# 图节点上的这一格:1 = 按自己绑的图采;槽名 = 借那个槽绑的图的采样器(真源 SAMPLE_TEXTURE2D(甲, sampler_乙))。
-OWN_SAMPLER_KEY = 'ruri_own_sampler'
+# 图节点上的这一格(名字住在 PythonTables.OwnSamplerKey):1 = 按自己绑的图采;槽名 = 借那个槽绑的图的采样器(真源 SAMPLE_TEXTURE2D(甲, sampler_乙))。
 
 
 def _sampler_image(node, real, images):
@@ -690,40 +699,84 @@ def _own_sampler_state(image):
     return str(stated['wrap_u']), str(stated['wrap_v']), str(stated['filter']) == 'point'
 
 
-def _apply_own_sampler(node, image):
-    """片元图节点按绑定那张图自带的采样器设寻址与过滤。
+# 割点声明的扩展方式(生成期定死的三种)→ 两轴同一个的寻址词(OWN_SAMPLER_WRAPS 的词)。
+_DECLARED_WRAP = {'REPEAT': 'repeat', 'EXTEND': 'clamp', 'MIRROR': 'mirror'}
+# 图节点上的这一格:这枚节点兑现的是真源的显式 LOD 采样(SampleLevel,只取 0 级);值 = 它读纹素域尺寸的那枚节点的标签。
+LEVEL_ZERO_KEY = 'ruri_level_zero'
+# 寻址子图的节点上:它属于哪枚图节点(图节点的名字)。
+AXIS_ADDRESSING_KEY = 'ruri_axis_addressing'
+# 寻址子图里接坐标源的那一枚拆分节点:拆子图时从它找回原来的坐标源。
+ADDRESSING_ENTRY_KEY = 'ruri_addressing_entry'
+# 图节点上:坐标口前现有的寻址子图是照什么建的(空 = 没有子图);相同就不拆不建。
+ADDRESSING_STATE_KEY = 'ruri_addressing'
 
-    两轴相同且图节点有原生等价(repeat/clamp/mirror):原生扩展方式,线性与点采样都精确。
-    其余组合只在**点采样**下有精确等价:点采样不取 mip,逐轴在坐标上做寻址与硬件逐纹素相同 ——
-    与顶点腿 own_sampler_fetch 同一套折法,图节点重复寻址。线性过滤带 mip,坐标上的折法会改 mip 的选择,
-    没有精确等价物,响亮拒绝而不是挑一个近似。"""
+
+def _apply_own_sampler(node, image):
+    """图节点按 image 自带的采样器设寻址与过滤:image 是采样状态的来源(自带的是节点绑的那张,借来的是借出槽那张)。"""
     wrap_u, wrap_v, point = _own_sampler_state(image)
+    _apply_sampler(node, wrap_u, wrap_v, point, image)
+
+
+def _apply_sampler(node, wrap_u, wrap_v, point, image):
+    """一枚图节点兑现一个采样器(两轴寻址加过滤)。真源一次采样 = 宿主一枚图节点:宿主对每枚图节点各发一次取样
+    (node_shader_tex_image.cc 的 node_shader_gpu_tex_image 每枚节点 GPU_stack_link 一次 node_tex_image_linear),
+    同图同状态的节点只共用绑定(gpu_node_graph.cc 的 gpu_node_graph_add_texture),取样不合并 —— 所以一次采样绝不拆成几枚节点。
+
+    隐式形(吃屏幕导数选 mip):两轴相同且图节点有原生等价(repeat/clamp/mirror)走原生扩展方式,线性与点采样都精确;
+    其余组合逐轴在坐标上做寻址、图节点重复寻址,与顶点腿 own_sampler_fetch 同一套折法:点采样不取 mip,与硬件逐纹素相同;
+    线性过滤在第 0 级也相同,缩小到粗 mip 时贴着钳制边那半个粗纹素会混进对边 —— 图节点两轴共用一个扩展方式,这是它给得出的
+    最近答案,特效贴图常有 U 重复 V 钳制这一组,拒绝就是整张材质编不出来。
+
+    显式 LOD 形(节点带 LEVEL_ZERO_KEY,真源 SampleLevel(…, 0)):点采样的图节点本来就不带 mip(node_shader_tex_image.cc
+    只给非 Closest 的节点开 GPU_SAMPLER_FILTERING_MIPMAP,vk_sampler.cc 不开它就是 minLod = maxLod = 0),平面投影照隐式形的
+    寻址原样取;线性过滤走管状投影 —— 宿主唯一不带 mip 的线性取样(node_shader_tex_image.cc 的 SHD_PROJ_TUBE 关掉
+    GPU_SAMPLER_FILTERING_MIPMAP),一枚节点取到的就是 0 级那四个纹素的硬件双线性,与真源同一个硬件操作(见 _address)。
+    两轴都先折进图内,所以两轴寻址不同也精确;有一轴重复就让图节点重复寻址(接缝两侧是同一点,硬件接得上)。"""
     # 先比后写:宿主每写一次节点属性都把整棵树重算一遍,换图时这几格多半没变。
     interpolation = 'Closest' if point else 'Linear'
     if node.interpolation != interpolation:
         node.interpolation = interpolation
+    level_zero = node.get(LEVEL_ZERO_KEY) is not None and not point
+    if node.get(LEVEL_ZERO_KEY) is not None:
+        projection = 'TUBE' if level_zero else 'FLAT'
+        if node.projection != projection:
+            node.projection = projection
+    if level_zero:
+        extension = 'REPEAT' if 'repeat' in (wrap_u, wrap_v) else 'EXTEND'
+        if node.extension != extension:
+            node.extension = extension
+        _address(node, wrap_u, wrap_v, image, True)
+        return
     native = _NATIVE_EXTENSION.get(wrap_u) if wrap_u == wrap_v else None
     if native is not None:
         if node.extension != native:
             node.extension = native
-        _axis_addressing(node, None, None, image)
+        _address(node, None, None, image, False)
         return
-    if not point:
-        raise RuntimeError('[ruri-uber] 贴图 {0} 自带的寻址是 u={1} v={2} 且线性过滤:Blender 图像节点的扩展方式'
-                           '两轴共用且带 mip,这一组没有精确等价物。'.format(
-                               image.name if image is not None else '?', wrap_u, wrap_v))
     if node.extension != 'REPEAT':
         node.extension = 'REPEAT'
-    _axis_addressing(node, wrap_u, wrap_v, image)
+    _address(node, wrap_u, wrap_v, image, False)
 
 
-AXIS_ADDRESSING_KEY = 'ruri_axis_addressing'
+def _address(node, wrap_u, wrap_v, image, level_zero):
+    """图节点坐标口前的寻址子图。逐轴把坐标折进图内:重复原样(0 级取小数)、钳制夹到首末纹素中心、镜像按周期 2 折回再夹、
+    单次镜像取绝对值再夹(与顶点腿 own_sampler_fetch 逐式相同)。子图的节点都烙着图节点的名字,照什么建的记在图节点上:
+    状态没变不拆不建,变了整段拆掉重建;wrap_u 为 None = 只拆不建,把原来的坐标源接回去。
 
-
-def _axis_addressing(node, wrap_u, wrap_v, image):
-    """图节点坐标口前的逐轴寻址子图:重复原样、钳制夹到首末纹素中心、镜像按周期 2 折回再夹、
-    单次镜像取绝对值再夹(与顶点腿 own_sampler_fetch 逐式相同)。子图的节点都烙着图节点的名字,
-    换图时整段拆掉按新图的尺寸重建;wrap_u 为 None = 只拆不建,把原来的坐标源接回去。"""
+    0 级(level_zero):夹的界读这枚节点的纹素域尺寸节点(标签 = LEVEL_ZERO_KEY 的值,实例按绑的真图写,换图不必重建);
+    折好的 (u, v) 再编成管状投影的输入 —— 图节点先把输入 ×2-1,再取 u = (1 - atan(x, y)/π)/2、v = (z+1)/2
+    (gpu_shader_material_tex_image.bsl.hh 的 point_texco_remap_square 与 point_map_to_tube),所以 u 编成角
+    θ = π(1 - 2u) 的 ((sin θ + 1)/2, (cos θ + 1)/2),v 原样进 z;与组内关卡图的 0 级取点(生成期 LevelLinearAt)同一条式子。
+    钳过的 u 离开 0、1 至少半个纹素,θ 不碰 atan 的 ±π 割线;重复寻址碰到也无妨,两侧是同一点。
+    隐式形夹的界按 image(采样状态来源的那张图)的尺寸烙成常量,换图时按新图重建。"""
+    if wrap_u is None:
+        state = ''
+    elif level_zero:
+        state = 'level0|{0}|{1}'.format(wrap_u, wrap_v)
+    else:
+        state = 'mip|{0}|{1}|{2}x{3}'.format(wrap_u, wrap_v, image.size[0], image.size[1])
+    if (node.get(ADDRESSING_STATE_KEY) or '') == state:
+        return
     tree = node.id_data
     socket = node.inputs['Vector']
     source = socket.links[0].from_socket if socket.links else None
@@ -731,28 +784,29 @@ def _axis_addressing(node, wrap_u, wrap_v, image):
     if stale:
         source = None
         for one in stale:
-            if one.bl_idname == 'ShaderNodeSeparateXYZ' and one.inputs[0].links:
-                upstream = one.inputs[0].links[0].from_socket
-                if upstream.node.get(AXIS_ADDRESSING_KEY) != node.name:
-                    source = upstream
+            if one.get(ADDRESSING_ENTRY_KEY) and one.inputs[0].links:
+                source = one.inputs[0].links[0].from_socket
     for one in stale:
         tree.nodes.remove(one)
+    node[ADDRESSING_STATE_KEY] = state
     if wrap_u is None:
         # 没拆掉什么就什么都不接:原来的坐标源还在口上,重接一遍只是白让宿主重算整棵树。
         if stale and source is not None:
             tree.links.new(source, socket)
         return
 
+    # 图节点还在原点 = 整棵树还没摆(建图中,收尾由 G.layout 一次摆完):不逐个写位置,每写一次宿主都把整棵树重算一遍。
+    placed = tuple(node.location) != (0.0, 0.0)
+
     def made(kind):
         one = tree.nodes.new(kind)
         one[AXIS_ADDRESSING_KEY] = node.name
-        one.location = (node.location.x - 220.0, node.location.y)
+        if placed:
+            one.location = (node.location.x - 220.0, node.location.y)
         return one
 
-    def scalar(operation, a, b=None):
-        one = made('ShaderNodeMath')
-        one.operation = operation
-        for index, value in enumerate((a, b)):
+    def wired(one, operands):
+        for index, value in enumerate(operands):
             if value is None:
                 continue
             if isinstance(value, (int, float)):
@@ -761,27 +815,61 @@ def _axis_addressing(node, wrap_u, wrap_v, image):
                 tree.links.new(value, one.inputs[index])
         return one.outputs[0]
 
+    def scalar(operation, a, b=None, c=None):
+        one = made('ShaderNodeMath')
+        one.operation = operation
+        return wired(one, (a, b, c))
+
+    extents = []
+
+    def bounds(axis):
+        if not level_zero:
+            half = 0.5 / max(float(image.size[axis]), 1.0)
+            return half, 1.0 - half
+        if not extents:
+            label = node[LEVEL_ZERO_KEY]
+            size = next((one for one in tree.nodes
+                         if one.bl_idname == 'ShaderNodeCombineXYZ' and one.label == label), None)
+            if size is None:
+                raise RuntimeError('[ruri-uber] 图节点 {0} 的纹素域尺寸节点 {1} 不在树里:产物与清单脱节'.format(
+                    node.name, label))
+            split = made('ShaderNodeSeparateXYZ')
+            tree.links.new(size.outputs[0], split.inputs[0])
+            extents.append(split)
+        half = scalar('DIVIDE', 0.5, extents[0].outputs[axis])
+        return half, scalar('SUBTRACT', 1.0, half)
+
+    def folded(axis, coordinate, wrap):
+        if wrap == 'repeat':
+            return scalar('FRACT', coordinate) if level_zero else coordinate
+        if wrap == 'clamp':
+            inside = coordinate
+        elif wrap == 'mirror':
+            inside = scalar('SUBTRACT', 1.0, scalar('ABSOLUTE', scalar('SUBTRACT', scalar(
+                'MULTIPLY', scalar('FRACT', scalar('MULTIPLY', coordinate, 0.5)), 2.0), 1.0)))
+        elif wrap == 'mirroronce':
+            inside = scalar('ABSOLUTE', coordinate)
+        else:
+            raise RuntimeError('[ruri-uber] 图节点 {0} 的采样器陈述了未知的寻址 {1}'.format(node.name, wrap))
+        low, high = bounds(axis)
+        if level_zero:
+            return wired(made('ShaderNodeClamp'), (inside, low, high))
+        return scalar('MINIMUM', scalar('MAXIMUM', inside, low), high)
+
     if source is None:
         source = made('ShaderNodeTexCoord').outputs['UV']
     axes = made('ShaderNodeSeparateXYZ')
+    axes[ADDRESSING_ENTRY_KEY] = 1
     tree.links.new(source, axes.inputs[0])
+    u = folded(0, axes.outputs[0], wrap_u)
+    v = folded(1, axes.outputs[1], wrap_v)
     wrapped = made('ShaderNodeCombineXYZ')
-    for axis, wrap in enumerate((wrap_u, wrap_v)):
-        coordinate = axes.outputs[axis]
-        half = 0.5 / max(float(image.size[axis]), 1.0)
-        if wrap == 'repeat':
-            result = coordinate
-        elif wrap == 'clamp':
-            result = scalar('MINIMUM', scalar('MAXIMUM', coordinate, half), 1.0 - half)
-        elif wrap == 'mirror':
-            folded = scalar('SUBTRACT', 1.0, scalar('ABSOLUTE', scalar('SUBTRACT', scalar(
-                'MULTIPLY', scalar('FRACT', scalar('MULTIPLY', coordinate, 0.5)), 2.0), 1.0)))
-            result = scalar('MINIMUM', scalar('MAXIMUM', folded, half), 1.0 - half)
-        elif wrap == 'mirroronce':
-            result = scalar('MINIMUM', scalar('MAXIMUM', scalar('ABSOLUTE', coordinate), half), 1.0 - half)
-        else:
-            raise RuntimeError('[ruri-uber] 贴图 {0} 陈述了未知的寻址 {1}'.format(image.name, wrap))
-        tree.links.new(result, wrapped.inputs[axis])
+    if level_zero:
+        angle = scalar('MULTIPLY_ADD', u, -2.0 * math.pi, math.pi)
+        wired(wrapped, (scalar('MULTIPLY_ADD', scalar('SINE', angle), 0.5, 0.5),
+                        scalar('MULTIPLY_ADD', scalar('COSINE', angle), 0.5, 0.5), v))
+    else:
+        wired(wrapped, (u, v))
     tree.links.new(wrapped.outputs[0], socket)
     _frame_generated(tree)
 
@@ -919,10 +1007,9 @@ def require_uniform_budget(mat, zone_copies, probes):
 
 # 源管线逐灯参数的一个向量在灯上的属性名(按结果叶取名):宿主经 light_parameter_attributes() 取同一份去写。
 LIGHT_PARAMETER_ATTRIBUTE = 'ruri_light_{0}'
-# 渲染输出一个像素的世界尺寸 = x + y × 视深(x 正交项、y 透视项),场景上的视层属性:宿主按渲染相机与输出分辨率
+# 渲染输出一个像素的世界尺寸的场景视层属性名住在 PythonTables.RenderFootprintAttribute:宿主按渲染相机与输出分辨率
 # 经 render_footprint_attributes() 取同一份名字去写,换镜头或分辨率只改值、不重接。
-RENDER_FOOTPRINT_ATTRIBUTE = 'ruri_render_pixel_footprint'
-# URP 给附加光的距离平方垫底值(Lighting.hlsl 的 max(dot(lightVector, lightVector), HALF_MIN))。
+# RuriRP 给附加光的距离平方垫底值(Lighting.hlsl 的 max(dot(lightVector, lightVector), HALF_MIN))。
 HALF_MIN = 6.103515625e-05
 NATIVE_LIGHT_LABEL = 'RuriNativeLight'
 # 终色之外多发的那一份:同一条终色,但附加光循环没跑过(生成期 LightTaint.NoLoopFinal)。
@@ -993,10 +1080,26 @@ def _light_builtin(g, name):
     return _find_native_node(g, 'ShaderNodeAttribute', name).outputs['Alpha']
 
 
+def _light_range(g):
+    """这一圈灯在源管线里的范围。宿主在源管线的着色照不到任何东西之处剔除这盏灯(剔除盒最远的角与范围取近者,
+    再放宽到宿主光循环的阈值之外),影响距离 cutoff_distance 就设在那里,范围比它大的那一截记在灯的
+    LIGHT_RANGE_EXCESS_PROPERTY 上(四个分量同值,没有这一格的灯读零 = 范围就是影响距离);文件里没有一盏灯带这一格时
+    答影响距离本身,逐灯不读属性。"""
+    cutoff = _light_builtin(g, 'cutoff_distance')
+    if _host().LIGHT_RANGE_EXCESS_PROPERTY not in _host().carried_light_attributes():
+        return cutoff
+    excess = _find_native_node(g, 'ShaderNodeAttribute', _host().LIGHT_RANGE_EXCESS_PROPERTY).outputs['Alpha']
+    return g.math('ADD', cutoff, excess)
+
+
 def _camera_fade(g, light_position):
     """源管线的灯表按镜头距离给这盏灯的那一份淡出,不画的灯为 0:saturate(1 + a - d²k) · saturate(1 + d²m - b),
     d = 相机到灯心,(a, k, b, m) 是灯上宿主照关卡陈述写下的 LIGHT_FADE_PROPERTY(没有这一格的灯读全零 = 不淡出)。
-    相机位置 = 着色点 + 视向 × 视距,与灯无关,光循环外只算一次;淡出只随相机与灯心,视口里转镜头当场跟上。"""
+    相机位置 = 着色点 + 视向 × 视距,与灯无关,光循环外只算一次;淡出只随相机与灯心,视口里转镜头当场跟上。
+    文件里没有一盏灯带这一格时每盏灯读到的都是全零,淡出恒 1:答常量,逐灯不读属性、不算距离(灯带的参数种类变了由
+    宿主的能力状态重接,见 _scene_reads)。"""
+    if _host().LIGHT_FADE_PROPERTY not in _host().carried_light_attributes():
+        return 1.0
     fade = _find_native_node(g, 'ShaderNodeAttribute', _host().LIGHT_FADE_PROPERTY)
     a, k, b = g.sep(fade.outputs['Vector'])
     m = fade.outputs['Alpha']
@@ -1047,14 +1150,24 @@ def _cone_ramp(g, position):
     return ramp
 
 
-def _urp_attenuation(g, position):
-    """URP 附加光的衰减:截止窗口 × 锥斜坡² / max(d², HALF_MIN)(Lighting.hlsl 的 DistanceAttenuation × AngleAttenuation)。
-    原生 Mask = 窗口 × smoothstep(t) = 窗口 × t²(3 - 2t),除以 (3 - 2t) 就是窗口 × t²;方向光 Mask、t、Distance 恒 1,答 1。"""
+def _ruri_rp_attenuation(g, position):
+    """RuriRP 附加光的衰减:截止窗口 × 锥斜坡² / max(d², HALF_MIN)(Lighting.hlsl 的 DistanceAttenuation × AngleAttenuation),
+    截止窗口 saturate(1 - (d²/范围²)²)²。原生 Mask = 影响窗口 × smoothstep(t) = 影响窗口 × t²(3 - 2t),影响距离就是范围时
+    影响窗口即截止窗口,除以 (3 - 2t) 就是窗口 × t²;文件里有灯带 LIGHT_RANGE_EXCESS_PROPERTY 时宿主可能在范围之内就剔除
+    (见 _light_range),窗口改按范围自己算、乘锥斜坡的平方。方向光 Mask、t、Distance 恒 1,范围无穷,答 1。"""
     evaluation = _light_evaluation(g, position)
     distance = evaluation.outputs['Distance']
-    return g.math('DIVIDE', evaluation.outputs['Mask'],
-                  g.math('MULTIPLY', g.math('MULTIPLY_ADD', _cone_ramp(g, position), -2.0, 3.0),
-                         g.math('MAXIMUM', g.math('MULTIPLY', distance, distance), HALF_MIN)))
+    distance2 = g.math('MULTIPLY', distance, distance)
+    falloff = g.math('MAXIMUM', distance2, HALF_MIN)
+    ramp = _cone_ramp(g, position)
+    if _host().LIGHT_RANGE_EXCESS_PROPERTY not in _host().carried_light_attributes():
+        return g.math('DIVIDE', evaluation.outputs['Mask'],
+                      g.math('MULTIPLY', g.math('MULTIPLY_ADD', ramp, -2.0, 3.0), falloff))
+    reach = _light_range(g)
+    factor = g.math('DIVIDE', distance2, g.math('MULTIPLY', reach, reach))
+    window = g.math('SUBTRACT', 1.0, g.math('MULTIPLY', factor, factor), clamp=True)
+    return g.math('DIVIDE', g.math('MULTIPLY', g.math('MULTIPLY', window, window), g.math('MULTIPLY', ramp, ramp)),
+                  falloff)
 
 
 def _light_axes(g):
@@ -1183,8 +1296,8 @@ def _cap_specular_radiance(g, query, ctx):
 def _cap_main_light(g, query, ctx):
     """主方向光兑现:这一圈灯的原生方向(Light Evaluation 在着色点给的朝灯方向)与颜色,阴影(ShadowAttenuation)
     同是这一圈的原生量。哪一圈算主光由出口的身份门裁决(原生 is_sun):别的圈按别的灯算出的主光那一份在出口与
-    「循环没跑」的那份相减抵掉,只有方向光那一圈进账。距离衰减与阴影衰减恒 1 是这条能力自己的语义(URP 的
-    GetMainLight:距离衰减是 unity_LightData.z,没被剔除就是 1;无参形不带阴影),不是降级。"""
+    「循环没跑」的那份相减抵掉,只有方向光那一圈进账。距离衰减与阴影衰减恒 1 是这条能力自己的语义(RuriRP 的
+    GetMainLight:距离衰减是 RuriLightData.z,没被剔除就是 1;无参形不带阴影),不是降级。"""
     _ = (query, ctx)
     return {
         'direction': g.b2u(_light_evaluation(g, None).outputs['Direction']),
@@ -1202,7 +1315,7 @@ def _first_sun(scene):
 
 def _vertex_main_light(tree, scene, swap_yz):
     """几何节点里的主方向光:第一个 sun 相对本物体的变换(Object Info 相对模式,与顶点腿读相机同一套约定:
-    物体空间当世界),朝灯方向 = 灯的 +Z 轴(太阳朝 -Z 照),再换到 Unity 轴。灯一转几何跟着重算(依赖图原生,
+    物体空间当世界),朝灯方向 = 灯的 +Z 轴(太阳朝 -Z 照),再换到 宿主轴。灯一转几何跟着重算(依赖图原生,
     不经脚本刷新)。几何树读不到灯的数据,颜色没有原生等价物 —— 明说答不出(None),口停在缺席值上;距离衰减与阴影衰减
     恒 1 是这条能力自己的语义(与片元腿同答)。场景里没有 sun = 答不出:空的 Object 槽会给出单位变换,不能当方向用。"""
     sun = _first_sun(scene)
@@ -1245,7 +1358,7 @@ def _shadow_raycast(g, position):
 def _cap_shadow_attenuation(g, query, ctx):
     """这一圈灯的阴影衰减:原生 Shadow Raycast —— 虚拟阴影图 + 光追,逐灯、带柔度。
     主光的询问在出口按主光身份门进账,答的就是方向光那一圈;附加光的询问住在附加光循环里
-    (URP 的 AdditionalLightRealtimeShadow),每一圈答的就是那一圈的灯。"""
+    (RuriRP 的 AdditionalLightRealtimeShadow),每一圈答的就是那一圈的灯。"""
     _ = ctx
     shadow, _g, _b = g.sep(_shadow_raycast(g, query.get('position')).outputs['Color'])
     return {'': shadow}
@@ -1278,6 +1391,12 @@ def _cap_screen_space_occlusion(g, query, ctx):
     return {'': answer}
 
 
+def _cap_shadow_caster_pass(g, query, ctx):
+    """这一片元是不是在往阴影图里画:EEVEE 的阴影趟跑的就是这张材质图,Light Path 的 Is Shadow Ray 在那一趟答 1。"""
+    _ = (query, ctx)
+    return {'': g._nd('ShaderNodeLightPath').outputs['Is Shadow Ray']}
+
+
 def _cap_additional_light_count(g, query, ctx):
     """附加光盏数:恒 1。宿主的光循环已经在逐灯转圈,内核的附加光循环因此只需要
     在**每一圈**里跑一次体 —— 那一圈的灯就是这一盏。盏数不接灯节点,循环结构才与灯无关。"""
@@ -1287,8 +1406,8 @@ def _cap_additional_light_count(g, query, ctx):
 
 def _cap_punctual_light(g, query, ctx):
     """第 index 盏点光/聚光本身:宿主光循环这一圈的灯,index 恒 0(盏数恒 1,见 _cap_additional_light_count)。
-    灯心、颜色、范围(截止距离)、锥斜坡(在询问给的位置上)与是不是聚光全是原生量,三根轴是导入时烙下的朝向
-    (见 _light_axes);源内核拿它们按自己的衰减窗口、锥角平方、管光与 cookie 去算。镜面倍率答 1,与 URP 宿主同答:
+    灯心、颜色、锥斜坡(在询问给的位置上)与是不是聚光全是原生量,范围见 _light_range,三根轴是导入时烙下的朝向
+    (见 _light_axes);源内核拿它们按自己的衰减窗口、锥角平方、管光与 cookie 去算。镜面倍率答 1,与 RuriRP 宿主同答:
     原生光循环读不到灯的 Specular 滑杆,它只乘在 Light Accumulation 的光泽口上。方向光那一圈颜色乘零 —— 它不是点光,
     贡献走主光链。"""
     _ = ctx
@@ -1297,7 +1416,7 @@ def _cap_punctual_light(g, query, ctx):
     return {
         'position': g.b2u(light['position'], point=True),
         'color': g.vmath('SCALE', light['color'], s=g.math('SUBTRACT', 1.0, _light_builtin(g, 'is_sun'))),
-        'range': _light_builtin(g, 'cutoff_distance'),
+        'range': _light_range(g),
         'cone': _cone_ramp(g, query.get('position')),
         'spot': _light_builtin(g, 'is_spot'),
         'right': g.b2u(right),
@@ -1310,12 +1429,20 @@ def _cap_punctual_light(g, query, ctx):
 def _cap_source_light_parameters(g, query, ctx):
     """第 index 盏灯带着的源管线逐灯参数:宿主光循环这一圈的灯上、宿主照关卡陈述写下的那几个向量属性,
     index 恒 0。每个向量是 LIGHT 型属性 LIGHT_PARAMETER_ATTRIBUTE.format(结果叶),宿主从 light_parameter_attributes()
-    取同一份名字去写;全零的向量宿主不写,读回来一样是全零(结构体按「全零 = 宿主的一盏普通灯」编码)。"""
+    取同一份名字去写;全零的向量宿主不写,读回来一样是全零(结构体按「全零 = 宿主的一盏普通灯」编码)。
+    文件里没有一盏灯带的那个向量,每盏灯读到的都是全零:答常量零,逐灯不读属性,依赖它的盒、管光、cookie 那几支
+    在着色器编译期整段折掉。"""
     _ = query
     results = ctx['results']
+    carried = _host().carried_light_attributes()
     answer = {}
     for leaf, vector in results.items():
         if not vector:
+            continue
+        if LIGHT_PARAMETER_ATTRIBUTE.format(leaf) not in carried:
+            answer[leaf] = (0.0, 0.0, 0.0)
+            if leaf + '_w' in results:
+                answer[leaf + '_w'] = 0.0
             continue
         node = _find_native_node(g, 'ShaderNodeAttribute', LIGHT_PARAMETER_ATTRIBUTE.format(leaf))
         answer[leaf] = node.outputs['Vector']
@@ -1334,7 +1461,7 @@ def _cap_additional_light(g, query, ctx):
     return {
         'direction': g.b2u(_light_evaluation(g, position).outputs['Direction']),
         'color': light['color'],
-        'distanceAttenuation': g.math('MULTIPLY', _urp_attenuation(g, position),
+        'distanceAttenuation': g.math('MULTIPLY', _ruri_rp_attenuation(g, position),
                                       g.math('SUBTRACT', 1.0, light['is_main'])),
         'shadowAttenuation': 1.0,
         'layerMask': 1.0,
@@ -1342,7 +1469,7 @@ def _cap_additional_light(g, query, ctx):
 
 
 def _cap_additional_light_kind(g, query, ctx):
-    """第 index 盏附加光的灯型(0 方向光 / 1 点光,URP 位置记录 w 的同一编码):这一圈灯的原生 is_sun 取反。"""
+    """第 index 盏附加光的灯型(0 方向光 / 1 点光,RuriRP 位置记录 w 的同一编码):这一圈灯的原生 is_sun 取反。"""
     _ = (query, ctx)
     return {'': g.math('SUBTRACT', 1.0, _light_builtin(g, 'is_sun'))}
 
@@ -1374,9 +1501,7 @@ def _cap_opaque_distance_behind(g, query, ctx):
     material = ctx.get('material')
     if material is not None and material.surface_render_method == 'BLENDED':
         position = query.get('position')
-        if position is None:
-            return None
-        origin = g.u2b(position)
+        origin = g.geo().outputs['Position'] if position is None else g.u2b(position)
         camera = g.vtrans((0.0, 0.0, 0.0), 'CAMERA', 'WORLD', 'POINT')
         ray = g.vmath('NORMALIZE', g.vmath('SUBTRACT', origin, camera))
         raycast = g._nd('ShaderNodeRaycast')
@@ -1496,6 +1621,7 @@ CAP_BUILDERS = {
     'SpecularRadiance': _cap_specular_radiance,
     'MainLight': _cap_main_light,
     'ShadowAttenuation': _cap_shadow_attenuation,
+    'ShadowCasterPass': _cap_shadow_caster_pass,
     'AdditionalLightCount': _cap_additional_light_count,
     'AdditionalLight': _cap_additional_light,
     'PunctualLight': _cap_punctual_light,
@@ -1504,6 +1630,12 @@ CAP_BUILDERS = {
     'OpaqueDistanceBehind': _cap_opaque_distance_behind,
     'ScreenSpaceOcclusion': _cap_screen_space_occlusion,
 }
+
+# 答案读世界内容的能力(见 _world_sample):部件问了它们,换世界才要重接兑现面。
+WORLD_READING_CAPS = frozenset(('AmbientIrradiance', 'SpecularRadiance'))
+
+# 答案按文件里的灯带不带某一格属性建的能力(见 _camera_fade、_cap_source_light_parameters):灯带的参数种类变了才要重接。
+LIGHT_STATE_READING_CAPS = frozenset(('MainLight', 'AdditionalLight', 'PunctualLight', 'SourceLightParameters'))
 
 # 能力身份 → 建图器(几何节点一条腿,顶点腿):(树, 场景, Y/Z 对调) → {叶: 接口 socket | 常量 | None(这一叶答不出)};
 # 整个返回 None = 本场景答不出。表里查不到 = 什么都不接,口停在能力自声明缺席值上并大声记账。
@@ -1534,6 +1666,151 @@ PARAM_SOCKET_WIDTHS = {'VALUE': 1, 'VECTOR': 3}
 # 宿主给节点输入口的动画与驱动写的路径:nodes["节点名"].inputs[口序].default_value(节点名按 RNA 转义)。
 ANIMATED_SOCKET_PATH = r'nodes\["((?:[^"\\]|\\.)*)"\]\.inputs\[(\d+)\]\.default_value'
 
+# 节点输入口上曲线与驱动的路径,口按序(宿主自己写的形)或按名(换代时暂存的形,见 _name_socket_animation)。
+INPUT_SOCKET_PATH = r'^nodes\["((?:[^"\\]|\\.)*)"\]\.inputs\[(?:(\d+)|"((?:[^"\\]|\\.)*)")\](.*)$'
+NODE_PATH = r'^nodes\["((?:[^"\\]|\\.)*)"\]'
+
+
+def _tree_animation_owners(material):
+    """动画能指到材质图里节点口上的两份动画数据,与它们的路径从哪里开始说图:图自己的(从 nodes 起)、材质的(从 node_tree. 起)。"""
+    return ((material.node_tree, ''), (material, 'node_tree.'))
+
+
+def _slot_curves(data):
+    """一份动画数据里动作分给它那一槽的曲线(动作是库里的就没有可改的)。"""
+    from bpy_extras import anim_utils
+    if data.action is None or data.action_slot is None or data.action.library is not None:
+        return []
+    bag = anim_utils.action_get_channelbag_for_slot(data.action, data.action_slot)
+    return list(bag.fcurves) if bag is not None else []
+
+
+def _instance_key(node):
+    """组实例在它那张材质图里的身份:段序(ruri_inst)或循环体的 (循环, 序)(ruri_zone、ruri_binst),照记录重编不变。"""
+    if node.bl_idname != 'ShaderNodeGroup':
+        return None
+    if node.get('ruri_inst') is not None:
+        return ('inst', int(node['ruri_inst']))
+    if node.get('ruri_zone') is not None:
+        return ('zone', str(node['ruri_zone']), int(node['ruri_binst']))
+    return None
+
+
+def _name_socket_animation(material):
+    """组实例输入口上的曲线与驱动改按口名写:模板组退役、组节点没了树,宿主按口序删掉指着那些口的曲线与驱动
+    (node_socket.cc refresh_node_sockets_animation_inout),按口名写的不在它删的范围里;照记录重编(Stack.recompile)
+    再按口名接回新图的口序。返回改写了几条。"""
+    import re
+    tree = material.node_tree
+    named = 0
+    for owner, prefix in _tree_animation_owners(material):
+        data = owner.animation_data
+        if data is None:
+            continue
+        for curve in list(data.drivers) + _slot_curves(data):
+            if not curve.data_path.startswith(prefix):
+                continue
+            found = re.match(INPUT_SOCKET_PATH, curve.data_path[len(prefix):])
+            if found is None or found.group(2) is None:
+                continue
+            node = tree.nodes.get(bpy.utils.unescape_identifier(found.group(1)))
+            index = int(found.group(2))
+            if node is None or _instance_key(node) is None or index >= len(node.inputs):
+                continue
+            curve.data_path = '{0}nodes["{1}"].inputs["{2}"]{3}'.format(
+                prefix, bpy.utils.escape_identifier(node.name), bpy.utils.escape_identifier(node.inputs[index].name),
+                found.group(4))
+            named += 1
+    return named
+
+
+def _socket_path(path, prefix, old_tree, new_tree):
+    """一条动画路径在照记录重编出来的新图上的写法。不说图里节点的原样留;组实例的输入口按实例身份(_instance_key)与口名找
+    新图的口序,身份对上的实例没有这个口就取新图里唯一带这个口的实例;别的节点要新图里有同名同类的节点,说口序的还要同序的口
+    同名,才原样留。找不到返回 None。"""
+    import re
+    if not path.startswith(prefix) or not path[len(prefix):].startswith('nodes['):
+        return path
+    tail = path[len(prefix):]
+    found = re.match(INPUT_SOCKET_PATH, tail)
+    named = re.match(NODE_PATH, tail)
+    node = old_tree.nodes.get(bpy.utils.unescape_identifier(named.group(1))) if named is not None else None
+    if node is None:
+        return None
+    if found is None:
+        twin = new_tree.nodes.get(node.name)
+        return path if twin is not None and twin.bl_idname == node.bl_idname else None
+    if found.group(2) is not None:
+        index = int(found.group(2))
+        if index >= len(node.inputs):
+            # 旧口已经没了:与别的材质共用的动作里,这条已经按那张新图改写过,新图上接得上就原样留。
+            socket = 'nodes["{0}"].inputs[{1}]'.format(named.group(1), index)
+            return path if new_tree.path_resolve(socket, False) is not None else None
+        name = node.inputs[index].name
+    else:
+        index = None
+        name = bpy.utils.unescape_identifier(found.group(3))
+    key = _instance_key(node)
+    if key is None:
+        twin = new_tree.nodes.get(node.name)
+        if index is None or twin is None or twin.bl_idname != node.bl_idname or index >= len(twin.inputs) \
+                or twin.inputs[index].name != name:
+            return None
+        return path
+    carriers = [other for other in new_tree.nodes
+                if _instance_key(other) is not None and any(socket.name == name for socket in other.inputs)]
+    chosen = next((other for other in carriers if _instance_key(other) == key), None)
+    if chosen is None and len(carriers) == 1:
+        chosen = carriers[0]
+    if chosen is None:
+        return None
+    at = next(position for position, socket in enumerate(chosen.inputs) if socket.name == name)
+    return '{0}nodes["{1}"].inputs[{2}]{3}'.format(prefix, bpy.utils.escape_identifier(chosen.name), at, found.group(4))
+
+
+def _refuse_nla(materials):
+    """NLA 轨道照记录重编带不过去(重编整张换新,留在旧材质上就是丢):有的就在动任何东西之前响亮拒绝。"""
+    held = [material.name for material in materials
+            if any(owner.animation_data is not None and len(owner.animation_data.nla_tracks)
+                   for owner, _prefix in _tree_animation_owners(material))]
+    if held:
+        raise RuntimeError('[ruri-uber] 这几张材质的动画有 NLA 轨道,照记录重编带不过去,先把轨道烘回动作:{0}'.format(held))
+
+
+def _carry_animation(old, new):
+    """照记录重编时旧材质(与它的图)的动画搬到新材质(与新图)上:同一个动作与槽,槽里的曲线与驱动按 _socket_path 改写路径,
+    驱动变量指着旧材质的改指新材质。新图上没有着落的那几条响亮记下、不带。"""
+    retarget = {old.as_pointer(): new}
+    dropped = []
+    for (source, prefix), (target, _same) in zip(_tree_animation_owners(old), _tree_animation_owners(new)):
+        data = source.animation_data
+        if data is None or (data.action is None and not len(data.drivers)):
+            continue
+        carried = target.animation_data_create()
+        if data.action is not None:
+            carried.action = data.action
+            if data.action_slot is not None:
+                carried.action_slot = data.action_slot
+            for curve in _slot_curves(data):
+                path = _socket_path(curve.data_path, prefix, old.node_tree, new.node_tree)
+                if path is None:
+                    dropped.append(curve.data_path)
+                elif path != curve.data_path:
+                    curve.data_path = path
+        for driver in data.drivers:
+            path = _socket_path(driver.data_path, prefix, old.node_tree, new.node_tree)
+            if path is None:
+                dropped.append(driver.data_path)
+                continue
+            copy = carried.drivers.from_existing(src_driver=driver)
+            copy.data_path = path
+            for variable in copy.driver.variables:
+                for variable_target in variable.targets:
+                    if variable_target.id is not None and variable_target.id.as_pointer() in retarget:
+                        variable_target.id = retarget[variable_target.id.as_pointer()]
+    if dropped:
+        print('[ruri-uber] !! {0} 照记录重编后这几条动画路径在新图上没有着落,不带过去:{1}'.format(old.name, dropped), flush=True)
+
 
 def _image_row_slot(row_name):
     if row_name.startswith(SIZE_ROW_PREFIX):
@@ -1552,6 +1829,9 @@ def _image_row_value(row_name, image):
 
 _LINKED = {}
 
+# 本会话已经报过的别代材质:(所在文件, 那一代的 stamp),每样只报一次。
+_OTHER_GENERATIONS = set()
+
 # 一次 append 能把哪几类数据块一并带进来:模板组嵌套的组、组里图节点绑的图、几何组里指到的材质与物体。
 _APPENDED_KINDS = ('node_groups', 'images', 'materials', 'textures', 'objects', 'collections', 'meshes', 'texts')
 
@@ -1559,7 +1839,7 @@ _APPENDED_KINDS = ('node_groups', 'images', 'materials', 'textures', 'objects', 
 # 与「不认领」是两码事:不认领会掉回宿主那张不透明的兜底材质,而这些代理面片就贴在角色身上。
 NON_SHADING = object()
 
-# Unity BlendMode 的引擎序:清单里真源 pass 的混合因子、材质属性里的混合值都按它记。
+# 宿主 BlendMode 的引擎序:清单里真源 pass 的混合因子、材质属性里的混合值都按它记。
 (BLEND_ZERO, BLEND_ONE, BLEND_DST_COLOR, BLEND_SRC_COLOR, BLEND_ONE_MINUS_DST_COLOR, BLEND_SRC_ALPHA,
  BLEND_ONE_MINUS_SRC_COLOR, BLEND_DST_ALPHA, BLEND_ONE_MINUS_DST_ALPHA, BLEND_SRC_ALPHA_SATURATE,
  BLEND_ONE_MINUS_SRC_ALPHA) = range(11)
@@ -1793,6 +2073,7 @@ class Stack:
         self.PART_META = manifest.get('part_meta') or {}
         self.NON_SHADING = set(manifest.get('non_shading') or [])
         self.HOST_SHADOW_CASTERS = manifest['host_shadow_casters']
+        self.SHADOW_CLIP_SWITCHES = manifest.get('shadow_clip_switches')
         # 游戏词汇 → 风格词汇。清单里记的是 风格名 → 游戏名(声明面朝着图的口),
         # 这里翻过来存:材质自述时报的是游戏名,要按它查。
         self.SOURCE_NAMES = {game: uniform for uniform, game
@@ -1812,15 +2093,18 @@ class Stack:
         self.ST_SLOT = names.get('st_slot', '_BaseMap')
         self.ST_NODE = names.get('st_node', 'RuriBaseMapST')
         self.VERTEX_PARTS = manifest.get('vertex_parts') or {}
+        self.VERTEX_GATES = manifest.get('vertex_gates') or {}
         self.VERTEX_ANSWERS = manifest.get('vertex_host_answers') or {}
         # 作者值住 sRGB 的属性名(见清单同名键)。快照恒是 .mat 里的原值,线性化只发生在
-        # 「值 → uniform」那一步,与 Unity 上传时做的那次是同一件事。
+        # 「值 → uniform」那一步,与 宿主上传时做的那次是同一件事。
         self.SRGB_PARAMS = set(manifest.get('srgb_params') or [])
         self.RIG = manifest.get('rig') or {'bone': '', 'attr': '', 'parts': []}
         self.host = manifest.get('host') or {}
         declare_world_basis(self.host.get('world_basis'))
         self.post = manifest.get('post')
+        self.sky = manifest.get('sky')
         self.engine_global_sources = manifest.get('engine_global_sources') or {}
+        self.scene_time = manifest.get('scene_time') or {}
         self.object_attributes = manifest.get('object_attributes') or {}
         self.texel_sizes = manifest.get('texel_sizes') or {}
         self.level_images = manifest.get('level_images') or {}
@@ -1853,6 +2137,13 @@ class Stack:
             image.user_remap(self._level_image(_slot_of(image.name)))
         if placeholders:
             bpy.data.batch_remove(placeholders)
+        # 取点标了「自带采样器」的关卡图:寻址与过滤是宿主陈述在那张图上的状态,换上真图之后才知道。
+        for group in appended:
+            if not isinstance(group, bpy.types.NodeTree):
+                continue
+            for node in _image_nodes(group):
+                if node.get(OWN_SAMPLER_KEY) and node.image is not None:
+                    _apply_own_sampler(node, node.image)
 
     # ==================== 材质参数(材质 = 组输入上的常量) ====================
 
@@ -1865,7 +2156,7 @@ class Stack:
         return index
 
     def _param_matrix(self, part, floats, st, colors):
-        """这张材质每一行参数的 uniform 值,按行序一行四分量:声明缺省,记录覆写,再补 Unity 上传时那一次
+        """这张材质每一行参数的 uniform 值,按行序一行四分量:声明缺省,记录覆写,再补 宿主上传时那一次
         sRGB→linear(缺省与覆写走同一条,两者都是作者值;alpha 不参与,颜色的第四分量从来不是色度)。"""
         import numpy as np
         merged = dict(floats or {})
@@ -2049,21 +2340,26 @@ class Stack:
                 rows[row_name] = _image_row_value(row_name, real)
         return rows
 
-    def _teximage(self, g, fetch, image, images, force_closest=False):
+    def _teximage(self, g, fetch, image, images, uv, level_zero):
+        """一个割点 = 一枚图节点。坐标先接上再兑现采样器:寻址子图(_address)建在坐标口与它的来源之间。"""
         nd = g._nd('ShaderNodeTexImage')
         nd.label = fetch['slot']
         nd.width = 260
+        nd.image = image
+        g._set(nd.inputs['Vector'], uv)
+        if level_zero:
+            nd[LEVEL_ZERO_KEY] = self._size_row(fetch['slot'])
         lender = _sampler_lender(fetch['extension'])
         if fetch['extension'] == OWN_SAMPLER or lender is not None:
             nd[OWN_SAMPLER_KEY] = lender if lender is not None else 1
             _apply_own_sampler(nd, _sampler_image(nd, image, images))
+        elif level_zero:
+            wrap = _DECLARED_WRAP[fetch['extension']]
+            _apply_sampler(nd, wrap, wrap, fetch['point'], image)
         else:
             nd.extension = fetch['extension']
             if fetch['point']:
                 nd.interpolation = 'Closest'
-        if force_closest:
-            nd.interpolation = 'Closest'
-        nd.image = image
         if image is not None:
             _set_colorspace(image, 'Non-Color' if fetch['non_color'] else 'sRGB')
             if fetch['non_color']:
@@ -2071,51 +2367,33 @@ class Stack:
         return nd
 
     def _texel_extent(self, g, part, fetch, image):
-        """显式 LOD 采样的纹素域尺寸落在一枚标签为 __size<槽> 的 CombineXYZ 上,实例按这张材质绑的真图写(apply_params)。
-        行按 part 查:同名槽跨 part 各有各的行。"""
+        """显式 LOD 采样的纹素域尺寸落在一枚标签为 __size<槽> 的 CombineXYZ 上(一棵树一槽一枚,同槽的取点共用),实例按这张
+        材质绑的真图写(apply_params)。行按 part 查:同名槽跨 part 各有各的行。"""
         row_name = self._size_row(fetch['slot'])
         if row_name not in self._param_index(part):
             raise RuntimeError('[ruri-uber] part {0} 的显式 LOD 割点 {1} 没有纹素域尺寸行:产物与清单脱节'.format(
                 part, fetch['slot']))
-        extent = (float(image.size[0]), float(image.size[1]), 1.0)
-        node = g._nd('ShaderNodeCombineXYZ')
-        node.label = row_name
-        for axis in range(3):
-            node.inputs[axis].default_value = extent[axis]
-        return node.outputs[0]
+        node = next((one for one in g.t.nodes
+                     if one.bl_idname == 'ShaderNodeCombineXYZ' and one.label == row_name), None)
+        if node is None:
+            node = g._nd('ShaderNodeCombineXYZ')
+            node.label = row_name
+            extent = (float(image.size[0]), float(image.size[1]), 1.0)
+            for axis in range(3):
+                node.inputs[axis].default_value = extent[axis]
+        return node
 
     def _sample(self, g, part, fetch, image, uv, images):
-        """割点采样语义兑现:隐式形 = 单 TexImage(mip 交 EEVEE);显式 LOD 形 = 四角 Closest 手工双线性,
-        纹素域尺寸随材质绑的真图写成常量(见 _texel_extent)。"""
+        """割点采样语义兑现:真源一次采样 = 一枚图节点(宿主每枚图节点各取样一次,见 _apply_sampler)。隐式形吃屏幕导数选 mip
+        (mip 交 EEVEE);显式 LOD 形只取 0 级,寻址与 0 级取样的坐标编码由 _apply_sampler 建在这枚节点的坐标口前,纹素域尺寸
+        随材质绑的真图写成常量(见 _texel_extent)。"""
         if image is None:
             return None, None, None
-        if fetch['derivative_mip'] or not image.size[0] or not image.size[1]:
-            nd = self._teximage(g, fetch, image, images)
-            g._set(nd.inputs['Vector'], uv)
-            return nd.outputs['Color'], nd.outputs['Alpha'], nd
-        size = self._texel_extent(g, part, fetch, image)
-        u, v, _w = g.sep(uv)
-        extents = size[:2] if isinstance(size, tuple) else g.sep(size)[:2]
-        axes = []
-        for coordinate, extent in zip((u, v), extents):
-            texel = g.math('MULTIPLY_ADD', coordinate, extent, -0.5)
-            base = g.math('FLOOR', texel)
-            axes.append((g.math('SUBTRACT', texel, base),
-                         g.math('DIVIDE', g.math('ADD', base, 0.5), extent),
-                         g.math('DIVIDE', g.math('ADD', base, 1.5), extent)))
-        (fx, u0, u1), (fy, v0, v1) = axes
-        taps = []
-        for tap_v in (v0, v1):
-            for tap_u in (u0, u1):
-                nd = self._teximage(g, fetch, image, images, force_closest=True)
-                # 二维采样不读 z:接一个现成的值,免得常量块为它再占一格。
-                g._set(nd.inputs['Vector'], g.comb(tap_u, tap_v, tap_u))
-                taps.append(nd)
-        top = g.mixv(fx, taps[0].outputs['Color'], taps[1].outputs['Color'])
-        bot = g.mixv(fx, taps[2].outputs['Color'], taps[3].outputs['Color'])
-        top_a = g.mixf(fx, taps[0].outputs['Alpha'], taps[1].outputs['Alpha'])
-        bot_a = g.mixf(fx, taps[2].outputs['Alpha'], taps[3].outputs['Alpha'])
-        return g.mixv(fy, top, bot), g.mixf(fy, top_a, bot_a), taps[0]
+        level_zero = not fetch['derivative_mip'] and bool(image.size[0]) and bool(image.size[1])
+        if level_zero:
+            self._texel_extent(g, part, fetch, image)
+        nd = self._teximage(g, fetch, image, images, uv, level_zero)
+        return nd.outputs['Color'], nd.outputs['Alpha'], nd
 
     @staticmethod
     def _feed(g, heads, sock, color, alpha):
@@ -2200,6 +2478,10 @@ class Stack:
         return {name: (spec['src'], [float(value) for value in spec['base']])
                 for name, spec in (self.engine_global_sources or {}).items()}
 
+    def scene_time_scales(self):
+        """本栈读的时钟全局:名 → 四个分量各是场景秒数的几倍。宿主写成场景属性,读回不用再加缺省。"""
+        return {name: [float(value) for value in scales] for name, scales in self.scene_time.items()}
+
     def object_attribute_bases(self):
         """本栈逐物体读的引擎全局及各自缺省:宿主按物体写「值 - 缺省」的自定义属性,组里读回再加缺省。"""
         return {name: [float(value) for value in base] for name, base in (self.object_attributes or {}).items()}
@@ -2268,9 +2550,10 @@ class Stack:
 
     # ==================== 材质装配 ====================
 
-    ANCHOR_SLOTS = ('_BaseMap', '_BaseColorMap', '_MainTex')
+    ANCHOR_SLOTS = ('_BaseColorMap', '_BaseMap', '_MainTex')
 
     CULL_LABEL = 'RuriCull'
+    SHADOW_CULL_LABEL = 'RuriShadowCull'
 
     def _cull_transparency(self, g, cull, outline_fac):
         """剔除面的透明度(1 = 这一面整个不画)。它直接乘进 alpha,不再另起一级 MixShader:
@@ -2280,28 +2563,103 @@ class Stack:
         判非法(codegen 对非法入链的节点 need_exec=0,材质丢主光);隔一个 Math 节点,它就先经
         Light Accumulation 那一支被遇到。
 
-        剔除哪一面(Unity CullMode:0 不剔、1 剔正面、2 剔背面)是逐材质的渲染状态,住在一枚 RuriCull 值节点上、
+        剔除哪一面(宿主 CullMode:0 不剔、1 剔正面、2 剔背面)是逐材质的渲染状态,住在一枚 RuriCull 值节点上、
         实例化时照材质写:模板不按它分叉 —— 同一 part 的正反剔除共用一份模板,开文件少建一半模板图。三种各算一支,
-        按值取一支;因子恒为 0 或 1、三支都有限,插值逐位等于被取的那一支。"""
+        按值取一支;因子恒为 0 或 1、三支都有限,插值逐位等于被取的那一支。
+
+        阴影图拿这张图再跑一遍的家族:真源的 ShadowCaster 趟有自己的 Cull 词,阴影趟取 RuriShadowCull 那一份;渲染器声明
+        两面都投影(物体属性 SHADOW_TWO_SIDED_PROPERTY)时不剔除。Backfacing 在宿主的阴影趟按灯的视角答。"""
         cgeo = g._nd('ShaderNodeNewGeometry')
         bf = cgeo.outputs['Backfacing']
         mode = g._nd('ShaderNodeValue')
         mode.label = self.CULL_LABEL
         mode.outputs[0].default_value = float(cull)
+        culled = mode.outputs[0]
+        if self.HOST_SHADOW_CASTERS:
+            shadow_mode = g._nd('ShaderNodeValue')
+            shadow_mode.label = self.SHADOW_CULL_LABEL
+            shadow_mode.outputs[0].default_value = float(cull)
+            two_sided = g._nd('ShaderNodeAttribute')
+            two_sided.attribute_type = 'OBJECT'
+            two_sided.attribute_name = _host().SHADOW_TWO_SIDED_PROPERTY
+            casting = g.math('MULTIPLY', shadow_mode.outputs[0], g.math('SUBTRACT', 1.0, two_sided.outputs['Fac']))
+            culled = g.mixf(g._nd('ShaderNodeLightPath').outputs['Is Shadow Ray'], culled, casting)
         front = g.math('SUBTRACT', 1.0, bf)
         back = g.math('ABSOLUTE', g.math('SUBTRACT', bf, outline_fac))
         neither = g.math('MULTIPLY', outline_fac, front)
-        culls_front = g.math('COMPARE', mode.outputs[0], 1.0, 0.25)
-        culls_back = g.math('COMPARE', mode.outputs[0], 2.0, 0.25)
+        culls_front = g.math('COMPARE', culled, 1.0, 0.25)
+        culls_back = g.math('COMPARE', culled, 2.0, 0.25)
         return g.mixf(culls_front, g.mixf(culls_back, neither, back), front)
 
-    def _set_cull(self, mat, cull):
-        """实例照自己的剔除写那枚 RuriCull(见 _cull_transparency);与模板里那份相同就不写。"""
-        node = next((one for one in mat.node_tree.nodes if one.label == self.CULL_LABEL), None)
-        if node is None:
-            raise RuntimeError('[ruri-uber] 材质 {0} 的图里没有剔除值节点 {1}'.format(mat.name, self.CULL_LABEL))
-        if node.outputs[0].default_value != float(cull):
-            node.outputs[0].default_value = float(cull)
+    def _set_cull(self, mat, cull, shadow_cull):
+        """实例照自己的剔除写那几枚值节点(见 _cull_transparency);与模板里那份相同就不写。"""
+        wanted = {self.CULL_LABEL: cull}
+        if self.HOST_SHADOW_CASTERS:
+            wanted[self.SHADOW_CULL_LABEL] = shadow_cull
+        for label, value in wanted.items():
+            node = next((one for one in mat.node_tree.nodes if one.label == label), None)
+            if node is None:
+                raise RuntimeError('[ruri-uber] 材质 {0} 的图里没有剔除值节点 {1}'.format(mat.name, label))
+            if node.outputs[0].default_value != float(value):
+                node.outputs[0].default_value = float(value)
+
+    def _declare_shadow_pass(self, mat):
+        """真源 ShadowCaster 趟落到宿主的原生状态。那一趟只有一个 Cull 状态和材质开着的裁切,一个裁切都没开的材质没有片元要算:
+        use_backface_culling_shadow 就是它的 Cull Back;use_transparent_shadow 一关,宿主拿缺省深度着色器画(eevee_shader.cc:1513),
+        最终渲染也不用每采样重画它盖到的阴影页(eevee_shadow.cc:769)。还要跑图的只有:开了裁切的,混合的(透射是连续值),
+        剔正面的(原生只能剔背面),被两面投影的渲染器用着的(逐物体的判断只有图里读得到,见 _cull_transparency)。
+        家族不进宿主阴影图时这一趟缺省没人画;用户打开了对象的投影开关(见 apply_vertex_stage)也只要轮廓,不跑图。"""
+        if not self.HOST_SHADOW_CASTERS:
+            if mat.use_transparent_shadow:
+                mat.use_transparent_shadow = False
+            return
+        part = mat.get('ruri_uber_part', '')
+        if self.SHADOW_CLIP_SWITCHES is None or part not in self.PART_META:
+            return
+        floats = dict(mat.get('ruri_uber_floats') or {})
+        shadow_cull = self._record_shadow_cull(self.PART_META[part], floats, mat.name)
+        clips = any(float(self._record_float(floats, switch) or 0.0) > 0.5 for switch in self.SHADOW_CLIP_SWITCHES)
+        runs_graph = (clips or mat.surface_render_method == 'BLENDED' or shadow_cull == 1.0
+                      or mat.get(_host().SHADOW_PER_OBJECT_PROPERTY) is not None)
+        culls_back = not runs_graph and shadow_cull == 2.0
+        if mat.use_transparent_shadow != runs_graph:
+            mat.use_transparent_shadow = runs_graph
+        if mat.use_backface_culling_shadow != culls_back:
+            mat.use_backface_culling_shadow = culls_back
+
+    def _declare_camera_pass(self, mat):
+        """真源上屏那一趟的 Cull 是光栅化状态:剔背面或不剔时,宿主原生的 use_backface_culling 就是它(与图里 Backfacing
+        读的是同一个 gl_FrontFacing),用不着经透射把那一面抹掉;经透射抹的背面照样进双面 G-buffer 子通道,深度恰好等于正面
+        处会写下覆盖率 0 的黑闭包(eevee_pipeline.cc:734 的 DEPTH_EQUAL)。表面混合节点的透射口一连上 Transparent BSDF,宿主
+        就把整张材质记成透明(node_shader_bsdf_transparent.cc:33),预通道从此用不上缺省深度着色器(eevee_shader.cc:1513),
+        每张材质多编一到两遍整棵树。所以只有真要靠图来透的材质才连它:带描边壳的 part(壳的正面要逐片元剔)、剔正面的(原生只能剔
+        背面)、抖动 alpha 的 part、混合的、开了裁切的、阴影趟要跑图的(见 _declare_shadow_pass,须先于本函数)。其余的断开
+        透射、交给原生剔除;覆盖率那一支照旧乘进闭包,栅格化下来的片元覆盖率恒为 1。"""
+        nt = mat.node_tree
+        if nt is None:
+            return
+        seat = next((node for node in nt.nodes if node.label == self.SURFACE_MIX_LABEL), None)
+        through = next((node for node in nt.nodes if node.label == self.SURFACE_THROUGH_LABEL), None)
+        part = mat.get('ruri_uber_part', '')
+        meta = self.PART_META.get(part)
+        if seat is None or through is None or meta is None or part not in self.m['parts']:
+            return
+        floats = dict(mat.get('ruri_uber_floats') or {})
+        cull = self._record_cull(meta, floats, mat.name)
+        clips = self.SHADOW_CLIP_SWITCHES is None or any(
+            float(self._record_float(floats, switch) or 0.0) > 0.5 for switch in self.SHADOW_CLIP_SWITCHES)
+        graph_cull = bool(self.part(part).get('outline') or meta.get('stochastic_alpha') or clips or cull == 1.0
+                          or mat.surface_render_method == 'BLENDED' or mat.use_transparent_shadow)
+        transmission = seat.inputs[0]
+        linked = any(link.from_node == through for link in transmission.links)
+        if graph_cull and not linked:
+            nt.links.new(through.outputs[0], transmission)
+        elif not graph_cull and linked:
+            for link in list(transmission.links):
+                nt.links.remove(link)
+        culls_back = not graph_cull and cull == 2.0
+        if mat.use_backface_culling != culls_back:
+            mat.use_backface_culling = culls_back
 
     def build_material(self, mat, part=None, opaque=True, blend=None, cull=2.0, images=None):
         part = part or self.DEFAULT_PART
@@ -2416,6 +2774,7 @@ class Stack:
                 coverage = g.math('MULTIPLY', coverage, clip_sock)
             coverage = self._coverage(g, coverage)
             through = g._nd('ShaderNodeBsdfTransparent')
+            through.label = self.SURFACE_THROUGH_LABEL
             g._set(through.inputs['Color'], g.vmath('SUBTRACT', (1.0, 1.0, 1.0), coverage))
         else:
             # 其余混合按「源 × A + 帧 × T」拆:A 乘进闭包的输入(见 _wire_closure),T 是透射色。
@@ -2423,6 +2782,7 @@ class Stack:
             coverage = keep if clip_sock is None else g.math('MULTIPLY', keep, clip_sock)
             coverage = self._coverage(g, coverage)
             through = g._nd('ShaderNodeBsdfTransparent')
+            through.label = self.SURFACE_THROUGH_LABEL
             g._set(through.inputs['Color'], g.mixv(
                 coverage, (1.0, 1.0, 1.0), self._blend_transmission(g, blend, color_sock, alpha_sock)))
         seat = g._nd('ShaderNodeAddShader')
@@ -2447,12 +2807,14 @@ class Stack:
             node.aov_name = name
             g._set(node.inputs['Color'], socket)
 
-    # 描边视图段吃的顶点入口口名,与几何树的那一份(vertex_inputs)同源同口径:物体空间、宿主轴,切线 w 取 Unity 口径。
+    # 描边视图段吃的顶点入口口名,与几何树的那一份(vertex_inputs)同源同口径:物体空间、宿主轴,切线 w 取 宿主口径。
     OUTLINE_INPUTS = ('input_positionOS', 'input_normalOS', 'input_tangentOS', 'input_tangentOS_w', 'input_texcoord',
                       'input_texcoord1', 'input_texcoord2', 'input_color', 'input_color_w')
 
     # 顶点入口的 UV 通道 → 网格 UV 层名;空名 = 默认 UV(活动渲染层),与 Blender 节点的空名同一约定,不依赖网格怎么命名。
     TEXCOORD_LAYERS = {'input_texcoord': '', 'input_texcoord1': 'UV1', 'input_texcoord2': 'UV2'}
+    # 描边沿这一层外扩:切线空间平滑法线的 XY。第三套 UV 的含义各变体不同,描边不直接读它(搬进这一层的时机见 _own_outline_normal)。
+    OUTLINE_NORMAL_LAYER = 'OutlineNormal'
 
     def _texcoord_node(self, g, input_name):
         node = g._nd('ShaderNodeUVMap')
@@ -2527,7 +2889,10 @@ class Stack:
             raw['unit'] = (1.0, False)
         for name in self.TEXCOORD_LAYERS:
             if name in wanted:
-                raw[name] = (self._texcoord_node(g, name).outputs['UV'], True)
+                node = self._texcoord_node(g, name)
+                if name == 'input_texcoord2':
+                    node.uv_map = self.OUTLINE_NORMAL_LAYER
+                raw[name] = (node.outputs['UV'], True)
         if {'input_color', 'input_color_w'} & set(wanted):
             color = g.attr('Color')
             raw['color'] = (color.outputs['Color'], True)
@@ -2536,7 +2901,7 @@ class Stack:
 
     def _outline_inputs(self, g, reads, wanted):
         """循环区里由原样读数派生的顶点入口:法线与切线从世界换回物体空间(宿主轴,单位长),切线基照 tbn 的做法取
-        Normal Map 的两根轴(强度口吃区里的 1,节点因此落在区里),w 取 Unity 口径。"""
+        Normal Map 的两根轴(强度口吃区里的 1,节点因此落在区里),w 取 宿主口径。"""
         out = {}
         if 'input_positionOS' in wanted:
             out['input_positionOS'] = reads['position']
@@ -2713,9 +3078,11 @@ class Stack:
     STAMP_KEY = 'ruri_uber_stamp'
     SURFACE_MIX_LABEL = 'RuriSurfaceMix'
     SURFACE_COVERAGE_LABEL = 'RuriSurfaceCoverage'
+    # 表面混合节点透射那一口上的 Transparent BSDF(见 _declare_camera_pass)。
+    SURFACE_THROUGH_LABEL = 'RuriSurfaceThrough'
     # 闭包落在表面混合节点(AddShader)的哪一个口。
     CLOSURE_SEAT_KEY = 'ruri_closure_input'
-    # 材质兑现时用的真源混合因子 [源, 目标](Unity BlendMode 值);空 = 家族缺省的 over / 不透明。
+    # 材质兑现时用的真源混合因子 [源, 目标](宿主 BlendMode 值);空 = 家族缺省的 over / 不透明。
     BLEND_KEY = 'ruri_uber_blend'
     CLOSURE_CAP = 'closure'
 
@@ -2797,7 +3164,10 @@ class Stack:
         }
 
     def render_footprint_attributes(self):
-        """本栈读渲染像素世界尺寸的场景视层属性:询问了屏幕半径上限的遮蔽要它;宿主按渲染相机写上去。"""
+        """本栈读渲染像素世界尺寸的场景视层属性:询问了屏幕半径上限的遮蔽要它,天空的立方体采样按屏幕导数选 mip 也要它;
+        宿主按渲染相机写上去。"""
+        if self.m.get('render_footprint'):
+            return [RENDER_FOOTPRINT_ATTRIBUTE]
         for part in self.m['parts'].values():
             for cap in list(part['capabilities']) + [cap for zone in part['zones'] for cap in zone['capabilities']]:
                 if cap['cap'] == 'ScreenSpaceOcclusion' and 'pixel_radius' in cap['query']:
@@ -2913,26 +3283,40 @@ class Stack:
             return 'DITHERED'
         return 'DITHERED' if (opaque and (blend is None or blend in OVER_BLENDS)) else 'BLENDED'
 
-    def instantiate(self, name, part, images=None, opaque=True, blend=None, cull=2.0):
+    def _aim_active_texture(self, tree, images):
+        """激活贴图是不跑着色树时看这张材质的入口:Workbench 的 Texture 颜色读它,贴图绘制也落在它上面。基础色可能住在
+        ANCHOR_SLOTS 的任何一个槽,算数的是这张材质真绑了图的那个。模板里全是中性占位,拷过来的激活节点只知道槽序,
+        落在没绑图的槽上就是整片白。"""
+        for slot in self.ANCHOR_SLOTS:
+            if images.get(slot) is None:
+                continue
+            for node in tree.nodes:
+                if node.type == 'TEX_IMAGE' and _slot_of(node.label or '') == slot:
+                    if tree.nodes.active is not None:
+                        tree.nodes.active.select = False
+                    tree.nodes.active = node
+                    node.select = True
+                    return
+
+    def instantiate(self, name, part, images=None, opaque=True, blend=None, cull=2.0, shadow_cull=2.0):
         """一张材质 = 模板拷贝 + 贴图指针 + 剔除值;参数由调用方写完记录后经 apply_params 写成常量。零建图。
         灯上的那一格(主光身份、朝向)不在这里烙:新材质进场是派生态调度器的一件事实,那一批落地时刷一次。"""
         tpl = self._template(part, opaque, blend)
         # 模板是临时数据,拷出来的实例是文件里的材质:记录与编出来的树一并随文件存盘。
         mat = _host().content(tpl.copy())
         mat.name = name
-        self._set_cull(mat, cull)
+        self._set_cull(mat, cull, shadow_cull)
         for key in (self.TEMPLATE_KEY, self.STAMP_KEY):
             if key in mat:
                 del mat[key]
         swapped = 0
         if images and mat.node_tree is not None:
-            for nd in mat.node_tree.nodes:
-                if nd.type != 'TEX_IMAGE':
-                    continue
+            for nd in _image_nodes(mat.node_tree):
                 real = images.get(_slot_of(nd.label or ''))
                 if real is not None:
                     _swap_image(nd, real, images)
                     swapped += 1
+            self._aim_active_texture(mat.node_tree, images)
         # 随绑定真图走的表列(模板按占位图建);漏了 ramp/LUT 的 UV 整体错位。
         sizes = self._image_rows(part, images)
         if sizes:
@@ -2998,16 +3382,23 @@ class Stack:
             return 0.0
         return float(value)
 
+    def _record_shadow_cull(self, meta, floats, material):
+        """真源 ShadowCaster 趟的剔除;part 没照抄那一趟的 Cull 行 = 与上屏的趟同一份。"""
+        declared = meta.get('shadow_cull')
+        if declared:
+            return float(self._pass_word(declared, floats, 'ShadowCull', material))
+        return self._record_cull(meta, floats, material)
+
     @staticmethod
     def _shader_name(builder, props):
         return builder.shader_display_name(props)
 
     def _variant(self, builder, props):
-        """(part 名, part id);非本风格返回 None。认领判据 = m_Shader 身份,属性指纹判变体已废除禁回退。"""
+        """(part 名, part id);非本风格返回 None。认领判据 = Shader 身份,属性指纹判变体已废除禁回退。"""
         name = self._shader_name(builder, props)
         if name is None:
             ref = props.shader_ref if isinstance(props.shader_ref, dict) else {}
-            print('[ruri-uber] !! 0DAY: material {0} 的 m_Shader {1}/{2} 解析不出自称名 —— 拒绝按指纹猜,交宿主兜底'
+            print('[ruri-uber] !! 0DAY: material {0} 的 Shader {1}/{2} 解析不出自称名 —— 拒绝按指纹猜,交宿主兜底'
                   .format(props.name, ref.get('guid'), ref.get('fileID')), flush=True)
             return None
         if name in self.NON_SHADING:
@@ -3116,6 +3507,9 @@ class Stack:
             'ruri_uber_shader_guid': str(ref.get('guid', '')) if isinstance(ref, dict) else '',
             'ruri_uber_shader': self._shader_name(builder, props) or '',
         }
+        resident = self._resident_material(props, record)
+        if resident is not None:
+            return resident
         mat = self._compile(name, record)
         # 同名旧材质只改名让位,不删:宿主缓存攥着数据块,删了 = 悬垂指针 ReferenceError。
         stale = bpy.data.materials.get(name)
@@ -3123,6 +3517,24 @@ class Stack:
             stale.name = name + '.old'
             mat.name = name
         return mat
+
+    def _resident_material(self, props, record):
+        """文件里已经有的这张材质:宿主烙着同一来源键、本栈这一代编的完整图、记录与这次陈述出的逐格相等(随绑定真图走的
+        颜色行只比陈述里有的那几列)。真源里一份材质资产不论被多少预制体引用都只有一份,文件的每一次导入都是其中一次引用;
+        记录不等(口被拧过、游戏换了版本)或别代编的都不是它,照常新编,同名的让位。"""
+        key = str(getattr(props, 'key', '') or '')
+        if not key:
+            return None
+        colors = record['ruri_uber_colors']
+        for mat in bpy.data.materials:
+            if mat.library is not None or mat.get(_host().SOURCE_KEY_PROPERTY) != key or self._own_compiled(mat) is None:
+                continue
+            held = _plain(mat.get('ruri_uber_colors')) or {}
+            if any(_plain(mat.get(field)) != value for field, value in record.items() if field != 'ruri_uber_colors'):
+                continue
+            if all(held.get(name) == value for name, value in colors.items()):
+                return mat
+        return None
 
     def _compile(self, name, record):
         """一张材质按它的记录编出来:模板拷贝 + 贴图 + 参数常量。导入、append 进来还没有图的材质、换代走同一条。
@@ -3145,7 +3557,8 @@ class Stack:
         else:
             opaque = blend == (BLEND_ONE, BLEND_ZERO)
         mat, swapped = self.instantiate(name, part, images=images, opaque=opaque, blend=blend,
-                                        cull=self._record_cull(meta, floats, name))
+                                        cull=self._record_cull(meta, floats, name),
+                                        shadow_cull=self._record_shadow_cull(meta, floats, name))
         bst = record['ruri_uber_st'].get(self.ST_SLOT) or [1.0, 1.0, 0.0, 0.0]
         for node in mat.node_tree.nodes:
             if node.label == self.ST_NODE:
@@ -3164,6 +3577,8 @@ class Stack:
             mat[key] = value
         mat['ruri_uber_colors'] = colors
         self._declare_shading(mat)
+        self._declare_shadow_pass(mat)
+        self._declare_camera_pass(mat)
         self.apply_params(mat)
         print('[ruri-uber] {0}: shader={1} part={2} images={3}'.format(
             name, record['ruri_uber_shader'], part, swapped), flush=True)
@@ -3186,18 +3601,23 @@ class Stack:
         return generated
 
     def recompile(self, mat):
-        """照记录重编一张材质:新编一张,把别处写在旧材质上的内容(基座骨名、来源键……)带过去;
-        调用方拿新的整批顶替旧的。记录缺格 = 不是生成栈写下的材质,响亮拒绝,不猜。"""
+        """照记录重编一张材质:新编一张,把别处写在旧材质上的内容(基座骨名、来源键……)与它和它的图上的动画(_carry_animation)
+        带过去;调用方拿新的整批顶替旧的。记录缺格 = 不是生成栈写下的材质,响亮拒绝,不猜。link 进来的材质编的是本会话的替身,
+        它的动画是库里的,不搬。"""
         missing = [key for key in self.RECORD_KEYS if key not in mat]
         if missing:
             raise RuntimeError('[ruri-uber] 材质 {0} 的记录缺 {1}:重新导入它'.format(mat.name, missing))
         record = {key: _plain(mat[key]) for key in self.RECORD_KEYS}
+        if mat.library is None:
+            _refuse_nla([mat])
         new = self._compile(mat.name, record)
         compiled = set(self.RECORD_KEYS) | set(self.SUPERSEDED_KEYS) | {
             'ruri_uber_stack', self.BLEND_KEY, self.SHADING_KEY}
         for key in mat.keys():
             if key not in compiled:
                 new[key] = _plain(mat[key])
+        if mat.library is None:
+            _carry_animation(mat, new)
         return new
 
     def compile_all(self):
@@ -3251,17 +3671,67 @@ class Stack:
             raise RuntimeError('[ruri-uber] {0} 张材质照记录编不出来:{1}'.format(len(failed), failed))
         return list(replaced.values()) + [twin for _mat, twin in twins]
 
-    def rewire_capabilities(self, mat):
-        """重接兑现面(换灯/换世界后):只回收 ruri_cap 标记的节点,图本体与参数一概不碰。"""
+    @staticmethod
+    def _scene_reads(spec):
+        """部件的兑现面按场景里的哪几样内容建答案:读世界内容的能力读 world,按文件里的灯带不带某一格属性答常量的读 lights。
+        两样都不读的部件,场景状态怎么变这张材质一个节点都不用碰。"""
+        rows = list(spec['capabilities'])
+        for zone in spec['zones']:
+            rows.extend(zone['capabilities'])
+        reads = set()
+        for row in rows:
+            if row['cap'] in WORLD_READING_CAPS:
+                reads.add('world')
+            if row['cap'] in LIGHT_STATE_READING_CAPS:
+                reads.add('lights')
+        return frozenset(reads)
+
+    def _generations(self, mat):
+        """这张材质的图由哪几代编出来:树里本栈组实例指着的模板组上烙的 stamp。"""
+        return {node.node_tree.get('ruri_stamp') for node in mat.node_tree.nodes
+                if node.bl_idname == 'ShaderNodeGroup' and node.node_tree is not None
+                and node.node_tree.get('ruri_stamp') is not None}
+
+    def _own_compiled(self, mat):
+        """本栈这一代编出的完整材质的部件名,别的一律 None。能力表(割点、询问口、结果叶)是这一代的,只对这一代的图成立;
+        别代的图照它那一代的答案画,换代是显式的更新,所以这里认出来就大声记一笔(每个文件每代一次),不拿这一代的表去套。"""
         part = mat.get('ruri_uber_part')
         if part is None or part not in self.m['parts'] or mat.node_tree is None:
-            return False
+            return None
         if mat.get('ruri_uber_stack') != self.PANEL_KEY:
-            return False
+            return None
         if not self._compiled(mat):
+            return None
+        generations = self._generations(mat)
+        if generations != {self.STAMP}:
+            seen = (mat.library.filepath if mat.library is not None else '', tuple(sorted(generations)))
+            if seen not in _OTHER_GENERATIONS:
+                _OTHER_GENERATIONS.add(seen)
+                print('[ruri-cap] {0}的材质是别代编的(stamp {1},本代 {2}),如 {3}:照它那一代的答案画、不重接;'
+                      '更新那份文件的着色器后才按当下场景重接'.format(
+                          seen[0] or '本文件', '/'.join(seen[1]), self.STAMP, mat.name), flush=True)
+            return None
+        return part
+
+    def capability_reads(self, mat):
+        """宿主问这张材质的兑现面读场景里的哪几样(world、lights):宿主只拿这几样的摘要判它过没过期。不是本栈这一代编的
+        完整材质答 None,宿主按全部几样判。"""
+        part = self._own_compiled(mat)
+        if part is None:
+            return None
+        return self._scene_reads(self.part(part))
+
+    def rewire_capabilities(self, mat):
+        """重接兑现面(换世界、灯带的参数种类变了之后):只回收 ruri_cap 标记的节点,图本体与参数一概不碰。部件的答案不读
+        场景状态就没有可重接的;读哪几样宿主照 capability_reads 只比那几样,所以工程用自己的世界链接别的文件的关卡时,
+        只读灯带的关卡材质开文件不重接。只重接本栈这一代编的图(见 _own_compiled)。"""
+        part = self._own_compiled(mat)
+        if part is None:
             # 兑现面是编出来的图的一部分:图还不完整的材质(模板组没存进文件)没有可重接的,编它时按当下的场景接。
             return False
         spec = self.part(part)
+        if not self._scene_reads(spec):
+            return False
         nt = mat.node_tree
         # 重接期间把出口摘下来,收尾再接回:宿主的灯链接校验在每次改链时跑,并且用上一次的判定
         # 决定这次遍历走哪些链接;闭包还没重建时灯节点经 alpha 够得到出口却够不到 Light Accumulation,
@@ -3377,7 +3847,7 @@ class Stack:
         return arm
 
     def rig_bone_of(self, mat):
-        """这张材质的基座骨,说的是 **Unity 骨名**。运行期唯一真源 = 材质自己的键
+        """这张材质的基座骨,说的是 **宿主骨名**。运行期唯一真源 = 材质自己的键
         (instantiate 按清单播种,面板改的也是它);清单值只是种子,不在这里当兜底读。"""
         return str(mat.get(self.RIG.get('prop') or '') or '')
 
@@ -3390,13 +3860,13 @@ class Stack:
             return None
         return getattr(_import_host(module), fn)
 
-    def rig_resolve_bone(self, arm, unity_name):
-        """Unity 骨名 → 本 rig 当下的 Blender 骨名('' = 这副骨架没有这根)。
+    def rig_resolve_bone(self, arm, host_name):
+        """宿主骨名 → 本 rig 当下的 Blender 骨名('' = 这副骨架没有这根)。
         身份烙在骨上、改名碰不到,所以这条翻译在改过名的 rig 上照样成立。"""
         api = self._rig_identity_api('rig_bone_fn')
-        if api is None or arm is None or not unity_name:
+        if api is None or arm is None or not host_name:
             return ''
-        return api(arm, unity_name) or ''
+        return api(arm, host_name) or ''
 
     def rig_apply(self, mat, arm, obj):
         """基座接到材质:三列读**对象自定义属性**,由 push_rig_basis 每帧写。
@@ -3413,11 +3883,11 @@ class Stack:
                      if grp.inputs.get(RIG_BASIS_SOCKETS[0]) is not None]
         if not instances:
             return False
-        unity_bone = self.rig_bone_of(mat)
-        bone_name = self.rig_resolve_bone(arm, unity_bone)
+        host_bone = self.rig_bone_of(mat)
+        bone_name = self.rig_resolve_bone(arm, host_bone)
         if arm is None or not bone_name:
             print('[ruri-rig] !! {0}: 基座接不上(骨架={1} 记的骨={2} 解析={3})—— 留在绑定姿势'
-                  .format(mat.name, getattr(arm, 'name', None), unity_bone or '(空)',
+                  .format(mat.name, getattr(arm, 'name', None), host_bone or '(空)',
                           bone_name or '(这副骨架没有)'), flush=True)
             return False
         self._rig_clear(mat)
@@ -3440,12 +3910,14 @@ class Stack:
 
         判据放宽到 `RuriRig` 前缀(不只当前那批标签):这座桥换过送值通道,旧通道留下的
         节点与**挂在它们 socket 上的驱动器**必须一起走 —— 驱动器是每帧弄脏材质树的那个
-        8.89 倍,漏掉一张材质就等于漏掉整帧。删节点会连带删掉它 socket 上的驱动器。"""
+        8.89 倍,漏掉一张材质就等于漏掉整帧。删节点会连带删掉它 socket 上的驱动器。动画数据块里只剩空壳才收:
+        动作(口上打的关键帧)、别的驱动、NLA 轨道都不是这座桥的。"""
         tree = mat.node_tree
         for node in [n for n in tree.nodes if (n.label or '').startswith('RuriRig')]:
             tree.nodes.remove(node)
         animation = tree.animation_data
-        if animation is not None and not len(animation.drivers):
+        if animation is not None and animation.action is None and not len(animation.drivers) \
+                and not len(animation.nla_tracks):
             tree.animation_data_clear()
 
     def rig_rescan(self):
@@ -3478,7 +3950,7 @@ class Stack:
         """把基座骨的世界增量 W = A·Pose·Rest⁻¹·A⁻¹(A = 骨架世界矩阵)的三列写到对象上。**逐对象 UBO,不碰材质树**。
 
         值没变就不写 —— 写属性会给对象打脏标记,在 depsgraph handler 里无条件写会自激。
-        列在真源世界系里(声明的世界基 B:宿主 = B·真源,真源增量 = Bᵀ·W·B),与 UNITY_MATRIX_M 的列语义同源。
+        列在真源世界系里(声明的世界基 B:宿主 = B·真源,真源增量 = Bᵀ·W·B),与 RURI_MATRIX_M 的列语义同源。
         增量必须先在世界系里取再换轴:在骨架空间里取、按固定轴序换,只在骨架恰好保持导入那一转偏航时成立,
         骨架在场景里转了向,头的俯仰与侧倾就被换到别的轴上。"""
         import mathutils
@@ -3584,10 +4056,11 @@ class Stack:
         return self._vtx_template_default(template_name, name)
 
     def _vtx_template_default(self, template_name, name):
-        """模板接口上那一格的缺省 —— codegen 说了算的那个值。"""
+        """模板接口上那一格的缺省 —— codegen 说了算的那个值。读文件里这棵树实例化的那张模板组:判断已有的树被拧过
+        没有,参照只能是播种它的那一代;建树取组那条路(self.group)会整套 append、也拒绝别代的文件,判据用不上它。"""
         if not template_name:
             return None
-        for item in self.group(template_name).interface.items_tree:
+        for item in _local_group(template_name).interface.items_tree:
             if item.item_type != 'PANEL' and item.in_out == 'INPUT' and item.name == name:
                 value = getattr(item, 'default_value', None)
                 return tuple(value) if hasattr(value, '__len__') and not isinstance(value, str) else value
@@ -3639,7 +4112,7 @@ class Stack:
                 pass
             key = mat.name + '|' + sock.name
             state['keys'][item.identifier] = key
-            state['templates'][key] = template_name
+            state['templates'][item.identifier] = template_name
             state['values'][item.identifier] = value
             wire = next((o for o in group_input.outputs if o.identifier == item.identifier), None)
             if wire is not None:
@@ -3660,7 +4133,7 @@ class Stack:
         item.default_value = bool(enabled)
         key = mat.name + '|' + name
         state['keys'][item.identifier] = key
-        state['templates'][key] = ''
+        state['templates'][item.identifier] = ''
         state['values'][item.identifier] = bool(enabled)
         state['switches'].append(item.identifier)
         return next(o for o in group_input.outputs if o.identifier == item.identifier)
@@ -3742,6 +4215,9 @@ class Stack:
             if not isinstance(update.id, bpy.types.Object):
                 continue
             obj = update.id.original
+            # 库里的对象只读:修改器面板拧不动、材质也写不回去,比对只会为它把本栈整套模板组拉进本文件。
+            if obj.library is not None:
+                continue
             mod = obj.modifiers.get(self.VTX_MODIFIER)
             tree = getattr(mod, 'node_group', None) if mod is not None else None
             if tree is None:
@@ -3751,12 +4227,14 @@ class Stack:
                 continue
             inputs = mod.properties.inputs
             port_of = {}
+            identifier_of = {}
             dialed = []
             for identifier, key in keys.items():
                 port = getattr(inputs, identifier, None)
                 if port is None:
                     continue
                 port_of[key] = port
+                identifier_of[key] = identifier
                 value = self._vtx_plain(port.value)
                 marker = (obj.session_uid, identifier)
                 if seen.get(marker) == value:
@@ -3778,7 +4256,7 @@ class Stack:
                 if mat_name not in images_of:
                     images_of[mat_name] = self._material_images(mat)
                 if self._vtx_same(port.value, self._vtx_expected(
-                        mat, templates.get(key), prop, images_of[mat_name])):
+                        mat, templates.get(identifier_of[key]), prop, images_of[mat_name])):
                     continue
                 self._vtx_commit(mat, rows, prop, port_of)
                 self._vtx_outline_flags(mod, tree)
@@ -4078,13 +4556,16 @@ class Stack:
                     if tuple(node.inputs['Location'].default_value) != location:
                         node.inputs['Location'].default_value = location
             if names & self._cull_names(part):
-                self._set_cull(mat, self._record_cull(self.PART_META[part], dict(mat.get('ruri_uber_floats') or {}),
-                                                      mat.name))
+                floats = dict(mat.get('ruri_uber_floats') or {})
+                self._set_cull(mat, self._record_cull(self.PART_META[part], floats, mat.name),
+                               self._record_shadow_cull(self.PART_META[part], floats, mat.name))
             tree.update_tag()
             mat.update_tag()
         self._vtx_panel_write(mat, self._vertex_values(mat, names))
         self._remember_inputs(mat)
         self._declare_shading(mat)
+        self._declare_shadow_pass(mat)
+        self._declare_camera_pass(mat)
         self._require_budget(mat)
 
     def _vertex_values(self, mat, names):
@@ -4111,9 +4592,10 @@ class Stack:
     def _cull_names(self, part):
         """剔除值节点读的记录键(图的词汇):part 照抄的真源 Cull 状态词里的属性、家族的双面开关、家族的剔除属性。"""
         stated = set()
-        declared = self.PART_META.get(part, {}).get('cull')
-        if declared and declared[0] != 'fixed':
-            stated.add(declared[1])
+        for word in ('cull', 'shadow_cull'):
+            declared = self.PART_META.get(part, {}).get(word)
+            if declared and declared[0] != 'fixed':
+                stated.add(declared[1])
         if self.CULL_TWO_SIDED:
             stated.add(self.CULL_TWO_SIDED['property'])
         if self.CULL_PROPERTY:
@@ -4205,7 +4687,7 @@ class Stack:
                 self.rig_apply(mat, arm, obj)
             done += 1
         # 基座的**值**推一次。接线刚在上面做完,但值一直只由依赖图 / 帧变化两个 handler 推
-        # —— 那两个在 --background 里一次都不响,于是脸上的 UNITY_MATRIX_M 列全读到
+        # —— 那两个在 --background 里一次都不响,于是脸上的 RURI_MATRIX_M 列全读到
         # 「属性不存在」= 0,头部朝向塌成零向量,SDF 取样整个错位,脸就是黑的。
         self.push_rig_basis()
         return done
@@ -4241,6 +4723,54 @@ class Stack:
                 else:
                     sock.default_value = value
 
+    def _own_outline_normal(self, obj, outline_slots):
+        """描边读 OUTLINE_NORMAL_LAYER。游戏的网格把平滑法线烘在第三套 UV 里,那一层只在描边走平均法线的材质上才是这个含义,
+        所以只给这样的对象按原样搬一份,原层不动;已有这一层的不碰(自己的网格由烘焙工具写),没有来源的等烘焙。"""
+        mesh = obj.data
+        uv_layers = mesh.uv_layers
+        source_name = self.TEXCOORD_LAYERS['input_texcoord2']
+        if self.OUTLINE_NORMAL_LAYER in uv_layers or source_name not in uv_layers or mesh.library is not None:
+            return
+        if not any(float(self._mat_meta(mat)[0].get('_OutlineAverageNormal', 1.0)) > 0.5 for _slot, mat, _on in outline_slots):
+            return
+        import numpy as _np
+        values = _np.empty(2 * len(mesh.loops), dtype=_np.float32)
+        uv_layers[source_name].data.foreach_get('uv', values)
+        uv_layers.new(name=self.OUTLINE_NORMAL_LAYER).data.foreach_set('uv', values)
+
+    def _vertex_moves(self, mat):
+        """part 的顶点腿在材质关键字全关时恒等(清单 vertex_gates 记着这条腿读的关键字):这张材质一个都没开就不挪,
+        不值得一棵逐帧求值的树;其余 part 的腿无条件有位移。"""
+        gate = self.VERTEX_GATES.get(mat['ruri_uber_part'])
+        if gate is None:
+            return True
+        floats, _st, _colors = self._mat_meta(mat)
+        return any(float(floats.get(name, 0.0)) > 0.5 for name in gate)
+
+    def _wire_vertex_clock(self, tree, node):
+        """顶点腿的时钟全局:几何节点读不到着色树用的那条视图层属性,这棵树自己接场景时间(帧 × fps_base / fps,同一个量),
+        按配方 SceneTime 的系数乘到口上。组上没有这个口 = 这条腿不读时钟,一个节点都不加。"""
+        seconds = None
+        for name, scales in self.scene_time.items():
+            vector = node.inputs.get(name)
+            alone = node.inputs.get(name + '_w')
+            if vector is None and alone is None:
+                continue
+            if seconds is None:
+                seconds = tree.nodes.new('GeometryNodeInputSceneTime').outputs['Seconds']
+            if vector is not None and any(scales[:3]):
+                scaled = tree.nodes.new('ShaderNodeVectorMath')
+                scaled.operation = 'SCALE'
+                scaled.inputs[0].default_value = scales[:3]
+                tree.links.new(seconds, scaled.inputs['Scale'])
+                tree.links.new(scaled.outputs[0], vector)
+            if alone is not None and scales[3]:
+                scaled = tree.nodes.new('ShaderNodeMath')
+                scaled.operation = 'MULTIPLY'
+                scaled.inputs[1].default_value = scales[3]
+                tree.links.new(seconds, scaled.inputs[0])
+                tree.links.new(scaled.outputs[0], alone)
+
     def apply_vertex_stage(self, objects, camera=None):
         """壳层位移 + 反壳描边的壳(同树虚拟几何;壳往外挪多少在材质的位移出口里逐视图算,见 _wire_outline)。
         **唯一的生成途径 = 从游戏读材质、造出这批对象的那一刻**:objects 只能是导入刚造出来的对象,没有「整场景」、
@@ -4263,15 +4793,16 @@ class Stack:
                     linked.append(obj.name_full)
                 continue
             slots = self._stack_slots(obj)
-            # 家族声明本栈的对象不进宿主阴影图(卡通着色经 ShadowAttenuation 自己求遮蔽)才关;
+            # 家族声明本栈的对象不进宿主阴影图(卡通着色经 ShadowAttenuation 自己求遮蔽)才关,且只在导入造出对象时定:
+            # 已经挂着顶点树的是换代重调,原生的投影开关此后是用户的(忽略主光阴影的片子要她投到地上),不许关回去。
             # 其余家族投不投影由导入时的游戏数据定(shader 有没有启用的 ShadowCaster 趟),这里不碰。
-            if slots and not self.HOST_SHADOW_CASTERS and obj.visible_shadow:
+            if slots and not self.HOST_SHADOW_CASTERS and obj.visible_shadow and obj.modifiers.get(self.VTX_MODIFIER) is None:
                 obj.visible_shadow = False
             # 只进阴影图的渲染器(导入时按游戏的 ShadowsOnly 关掉了全部非阴影可见性)一个像素都画不出:
             # 真源只给它跑投影趟,壳与描边建出来也没人看得见,只是白付每一次几何重算。
             if not self._drawn_into_views(obj):
                 slots = []
-            vert_slots = [(i, m) for i, m in slots if m['ruri_uber_part'] in self.VERTEX_PARTS]
+            vert_slots = [(i, m) for i, m in slots if m['ruri_uber_part'] in self.VERTEX_PARTS and self._vertex_moves(m)]
             for capability, prepare in CAP_PREPARERS.items():
                 asking = [slot for slot, mat in slots if self._asks(mat['ruri_uber_part'], capability)]
                 if asking:
@@ -4310,6 +4841,7 @@ class Stack:
             # 顶点腿**只为几何而存在**。没有壳位移也没有描边 ⇒ 这个对象根本不该有修改器。
             if not vert_slots and not outline_slots:
                 continue
+            self._own_outline_normal(obj, outline_slots)
             tree_name = self.VTX_TREE_PREFIX + obj.name
             old = bpy.data.node_groups.get(tree_name)
             mod = obj.modifiers.get(self.VTX_MODIFIER)
@@ -4373,9 +4905,9 @@ class Stack:
             def tangent_basis():
                 """(tangentOS, w) —— 宿主按 UV 现算的切线基,零烘焙属性。
 
-                喂对调过的 UV 得到 v 方向的切线,符号由此反解。取的是 **Unity 口径**的 w:
-                顶点段图把 tangentOS 先 Y/Z 对调换到 Unity 空间再用,那次换轴是反射
-                (det = -1),叉积随之反号 ⇒ w_unity = -w_blender,所以写 cross(T,N) 而不是
+                喂对调过的 UV 得到 v 方向的切线,符号由此反解。取的是 **宿主口径**的 w:
+                顶点段图把 tangentOS 先 Y/Z 对调换到 宿主空间再用,那次换轴是反射
+                (det = -1),叉积随之反号 ⇒ w_host = -w_blender,所以写 cross(T,N) 而不是
                 cross(N,T)。读属性那条老路要求每张网格
                 事先烘好 ruri_tangent/ruri_tangent_sign,而 Named Attribute **缺属性与读到
                 零向量无法区分**,改过拓扑的网格会保留属性名把新增 corner 填零 —— 切线基
@@ -4446,6 +4978,7 @@ class Stack:
                 wire_vertex_inputs(gn)
                 self._write_screen_sockets(gn, screen)
                 self._answer_vertex_capabilities(mt, gn, part, scene, swap_yz, answers)
+                self._wire_vertex_clock(mt, gn)
                 self._vtx_expose(mt, gin, gn, mat, knobs, panels, template_name, state,
                                  self._material_images(mat))
                 self._vtx_own_samplers(gn, self._material_images(mat))
@@ -4571,21 +5104,21 @@ class Stack:
 
     def panel_rig(self, mat, armature=None):
         """基座骨这一行(None = 这张材质的 part 不用这座桥)。宿主交活骨架,生成物答
-        「这张材质记的是哪根骨(Unity 身份)、在这副骨架上现在叫什么」。"""
+        「这张材质记的是哪根骨(宿主身份)、在这副骨架上现在叫什么」。"""
         prop = self.RIG.get('prop') or ''
         if not prop or mat.get('ruri_uber_part') not in set(self.RIG.get('parts') or []):
             return None
-        unity = self.rig_bone_of(mat)
+        host = self.rig_bone_of(mat)
         return {
             'prop': prop,
             'label': self.RIG.get('label') or prop,
-            'unity': unity,
-            'bone': self.rig_resolve_bone(armature, unity),
+            'unity': host,
+            'bone': self.rig_resolve_bone(armature, host),
             'declared': self.RIG.get('bone') or '',
         }
 
     def panel_write_rig(self, mat, armature, bone_name):
-        """选了一根活骨 → 记它的 **Unity 身份**,再给用这张材质的对象重接基座。
+        """选了一根活骨 → 记它的 **宿主身份**,再给用这张材质的对象重接基座。
 
         存 Blender 骨名等于把这条绑定做成「改一次名就断且毫无痕迹」的东西,所以没有身份
         印记的骨直接拒收并说明白 —— 返回 (成功?, 说给用户听的话)。"""
@@ -4596,19 +5129,19 @@ class Stack:
             mat[prop] = ''
             return True, '已清空基座骨:这张材质回到绑定姿势基。'
         api = self._rig_identity_api('rig_unity_name_fn')
-        unity = api(armature, bone_name) or '' if (api is not None and armature is not None) else ''
-        if not unity:
+        host = api(armature, bone_name) or '' if (api is not None and armature is not None) else ''
+        if not host:
             return False, "骨 '{0}' 没有导入器的身份印记,记下来改一次名就断 —— 换一根导入器建的骨。".format(bone_name)
-        mat[prop] = unity
+        mat[prop] = host
         users = [o for o in bpy.context.scene.objects
                  if o.type == 'MESH' and o.data is not None
                  and any(slot.material is mat for slot in o.material_slots)]
         self.apply_rig_basis(objects=users)
-        return True, "基座骨 = {0}(Unity 身份 {1}),已给 {2} 个对象重接基座。".format(
-            bone_name, unity, len(users))
+        return True, "基座骨 = {0}(宿主身份 {1}),已给 {2} 个对象重接基座。".format(
+            bone_name, host, len(users))
 
     def panel_write(self, mat, row, value):
-        """面板值 → 这一行(作者值,与 Unity 检视面同一个数)经 _land 落进记录与读它的每一个面,别的行一格不碰。
+        """面板值 → 这一行(作者值,与 宿主检视面同一个数)经 _land 落进记录与读它的每一个面,别的行一格不碰。
         向量行只写给出的分量:没给的(三分量颜色的 alpha、顶点腿上没有 _w 口的那一格)照这张材质此刻的值。"""
         name = row['name']
         kind = row['kind']
@@ -4655,7 +5188,7 @@ class Stack:
         def swap(tree, depth=0):
             if tree is None or depth > 4 or tree.library is not None:
                 return
-            for node in tree.nodes:
+            for node in _image_nodes(tree, with_groups=True):
                 if node.type == 'TEX_IMAGE' and _slot_of(node.label or '') == name:
                     if target is not None:
                         _swap_image(node, target, bound)
@@ -4669,7 +5202,7 @@ class Stack:
 
         swapped = [0]
         if mat.node_tree is not None:
-            for node in mat.node_tree.nodes:
+            for node in _image_nodes(mat.node_tree, with_groups=True):
                 if node.type == 'TEX_IMAGE' and _slot_of(node.label or '') == name:
                     if target is not None:
                         _swap_image(node, target, bound)
@@ -4703,6 +5236,8 @@ class Stack:
                                                          src.outputs[fetch['sock'] + '_uv'], bound)
                     self._feed(g, heads, fetch['sock'], color, alpha)
             _frame_generated(mat.node_tree)
+        if mat.node_tree is not None:
+            self._aim_active_texture(mat.node_tree, bound)
         # 顶点腿的槽:模板是共享的,**不许**往它的图节点上写(那是所有材质共用的一份)。
         # 这里只借模板接口那格的中性占位图判色彩空间,值本身经修改器端口落到本材质那一格。
         for group_node in self._panel_vertex_nodes(mat):
@@ -4795,6 +5330,149 @@ class Stack:
                 spread = (list(value) + [0.0] * 4)[:row.get('display', row['size'])]
                 values[name] = tuple(float(x) for x in spread)
         return {'values': values, 'images': images, 'st': st_out}
+    # ==================== 天空栈(清单 sky 段) ====================
+
+    # 天空栈自己建的节点都烙这一格:重建只拆自己的,认不得的节点一个不碰。
+    SKY_MARK = 'ruri_sky_stage'
+
+    def sky_entry(self, suffix):
+        """清单里一个入口的行:组名、颜色与 alpha 出口名、绘制行名(draw_row:源管线判定这一入口画不画的天空数据行,
+        行的 x 为 1 画、0 不画)、组输入口(每口 {name, size, default},default 的分量数恰等于 size)。"""
+        return self.sky['entries'][suffix]
+
+    def sky_layers(self):
+        """游戏的绘制层序:每层 {entries: 互斥的入口后缀, blend: Replace | Alpha}。"""
+        return self.sky['layers']
+
+    def _sky_release(self, world, tree, output):
+        """拆掉上一次建的相机支,把世界输出的 Surface 还给它下面那一支照明。认得的形状只有两种:Surface 直接连着 Background
+        (宿主的球谐背景,没建过天空),或连着本栈烙过印的混合着色器(它的第一个 Shader 口就是照明支)。别的形状拒绝:
+        不是宿主的照明支就不替它挑。"""
+        socket = output.inputs['Surface']
+        head = socket.links[0].from_node if socket.is_linked else None
+        if head is not None and head.get(self.SKY_MARK):
+            lighting = head.inputs[1]
+            if not lighting.is_linked:
+                raise RuntimeError('[ruri-sky] 世界 {0} 上天空的相机支底下没有照明支:认不得这棵树,拒绝重建'.format(world.name))
+            tree.links.new(lighting.links[0].from_socket, socket)
+        for node in [node for node in tree.nodes if node.get(self.SKY_MARK)]:
+            tree.nodes.remove(node)
+        if not socket.is_linked or socket.links[0].from_node.type != 'BACKGROUND':
+            raise RuntimeError('[ruri-sky] 世界 {0} 的 Surface 不是可保留的 Background:天空只接在宿主的照明背景旁边,'
+                               '照明由它答(球谐与辐照),天空只是相机看到的那一支'.format(world.name))
+        return socket.links[0].from_socket
+
+    def build_sky_world(self, world, chosen):
+        """在 world 上装出天空,不替换世界:世界输出原先连着的 Background 是照明支(宿主的球谐背景),原样留着;
+        新建 Mix Shader(Fac = Light Path 的 Is Camera Ray,Shader 1 = 照明支,Shader 2 = 天空的 Background),
+        相机直接看到天空,照明光线走照明支。重复调用只换本栈自己的相机支。世界没有节点树或 Surface 不是 Background 就拒绝。
+        chosen = 每层选中的入口后缀(None = 这一层不画),长度与 sky_layers() 相同。Replace 层盖住下面的层;
+        Alpha 层是游戏的云趟混合状态 SrcAlpha / OneMinusSrcAlpha:颜色 = 本层色 · alpha + 下层色 · (1 - alpha)。
+        返回 {入口后缀: 组节点},宿主据此给各组的材质参数与关键字口赋值。"""
+        layers = self.sky_layers()
+        if len(chosen) != len(layers):
+            raise RuntimeError('[ruri-sky] 层数 {0} 与所选 {1} 不符'.format(len(layers), len(chosen)))
+        if not world.use_nodes or world.node_tree is None:
+            raise RuntimeError('[ruri-sky] 世界 {0} 没有节点树:宿主的球谐 Background 要先在'.format(world.name))
+        tree = world.node_tree
+        output = _world_output(tree)
+        if output is None:
+            raise RuntimeError('[ruri-sky] 世界 {0} 没有 EEVEE 取用的世界输出'.format(world.name))
+        lighting = self._sky_release(world, tree, output)
+
+        def made(kind, label):
+            node = tree.nodes.new(kind)
+            node[self.SKY_MARK] = 1
+            node.label = label
+            return node
+
+        radiance = None
+        nodes = {}
+        for index, (layer, suffix) in enumerate(zip(layers, chosen)):
+            if suffix is None:
+                continue
+            if suffix not in layer['entries']:
+                raise RuntimeError('[ruri-sky] 第 {0} 层没有入口 {1}(可选 {2})'.format(index, suffix, layer['entries']))
+            row = self.sky_entry(suffix)
+            node = made('ShaderNodeGroup', suffix)
+            node.node_tree = self.group(row['group'])
+            nodes[suffix] = node
+            color = node.outputs[row['color_out']]
+            if radiance is None or layer['blend'] == 'Replace':
+                radiance = color
+                continue
+            mix = made('ShaderNodeMix', 'Layer {0}'.format(index))
+            mix.data_type = 'RGBA'
+            mix.blend_type = 'MIX'
+            tree.links.new(node.outputs[row['alpha_out']], mix.inputs['Factor'])
+            tree.links.new(radiance, mix.inputs['A'])
+            tree.links.new(color, mix.inputs['B'])
+            radiance = mix.outputs['Result']
+        if radiance is None:
+            raise RuntimeError('[ruri-sky] 没有选中任何入口')
+        sky = made('ShaderNodeBackground', 'Sky')
+        sky.inputs['Strength'].default_value = 1.0
+        tree.links.new(radiance, sky.inputs['Color'])
+        path = made('ShaderNodeLightPath', 'Camera Ray')
+        gate = made('ShaderNodeMixShader', 'Camera Branch')
+        tree.links.new(path.outputs['Is Camera Ray'], gate.inputs['Fac'])
+        tree.links.new(lighting, gate.inputs[1])
+        tree.links.new(sky.outputs['Background'], gate.inputs[2])
+        tree.links.new(gate.outputs['Shader'], output.inputs['Surface'])
+        return nodes
+
+    def sky_branches(self):
+        """文件里每个本地世界上本栈建的相机支:[(世界, 每层选中的入口后缀或 None, {后缀: {口名: 值}})]。天空组是随文件存盘的
+        模板组,口上的值就是真值(没有别的记录),换代前按口名记下,清掉旧一代之后 rebuild_sky_branches 照着用这一代重建。
+        组口上有曲线、驱动或 NLA 就在动任何东西之前拒绝:重建带不过去。"""
+        import re
+        found = []
+        for world in bpy.data.worlds:
+            tree = world.node_tree
+            if world.library is not None or tree is None:
+                continue
+            entries = {node.label: node for node in tree.nodes
+                       if node.bl_idname == 'ShaderNodeGroup' and node.get(self.SKY_MARK)}
+            if not entries:
+                continue
+            names = {node.name for node in entries.values()}
+            for owner, prefix in ((tree, ''), (world, 'node_tree.')):
+                data = owner.animation_data
+                if data is None:
+                    continue
+                if len(data.nla_tracks):
+                    raise RuntimeError('[ruri-sky] 世界 {0} 的节点树有 NLA 轨道:天空换代重建带不过去,先把轨道烘回动作'.format(
+                        world.name))
+                for curve in list(data.drivers) + _slot_curves(data):
+                    hit = re.match(NODE_PATH, curve.data_path[len(prefix):]) if curve.data_path.startswith(prefix) else None
+                    if hit is not None and bpy.utils.unescape_identifier(hit.group(1)) in names:
+                        raise RuntimeError('[ruri-sky] 世界 {0} 的天空组口上有动画 {1}:换代重建带不过去,拒绝'.format(
+                            world.name, curve.data_path))
+            chosen = []
+            for layer in self.sky_layers():
+                present = [suffix for suffix in layer['entries'] if suffix in entries]
+                chosen.append(present[0] if present else None)
+            values = {}
+            for suffix, node in entries.items():
+                values[suffix] = {}
+                for socket in node.inputs:
+                    if hasattr(socket, 'default_value'):
+                        value = socket.default_value
+                        values[suffix][socket.name] = tuple(value) if hasattr(value, '__len__') else value
+            found.append((world, chosen, values))
+        return found
+
+    def rebuild_sky_branches(self, found):
+        """照 sky_branches 记下的,在旧一代清掉之后用这一代的模板组重建每个世界的相机支,组口的值按口名写回:新一代新增的口
+        取缺省,去掉的口不读。返回重建了几个世界。"""
+        for world, chosen, values in found:
+            nodes = self.build_sky_world(world, chosen)
+            for suffix, node in nodes.items():
+                stated = values.get(suffix, {})
+                for socket in node.inputs:
+                    if socket.name in stated and hasattr(socket, 'default_value'):
+                        socket.default_value = stated[socket.name]
+        return len(found)
     # ==================== 合成器后处理级(kind = post 的栈) ====================
     # Blender 5.2 契约(真渲染实测,写错是静默全黑):渲染结果只能由组内 CompositorNodeRLayers 取,
     # 出口走 NodeGroupOutput;喂组输入 socket 拿到的是全 0。
@@ -5024,8 +5702,19 @@ class Stack:
                                               for a, b in zip(have, want))
 
     def _chain_inputs(self):
-        """只由图链读、不进任何内核的宿主输入(各链的分辨率档)。"""
-        return {chain['resolution_input'] for chain in (self.post.get('chains') or [])}
+        """只由图链或宿主读、不进任何内核的宿主输入(各链的分辨率档、自动曝光的适应速度)。"""
+        chains = self.post.get('chains') or []
+        return {chain['resolution_input'] for chain in chains} | {chain['adaptation_input'] for chain in chains}
+
+    def exposure_adaptation(self, scene):
+        """(上调, 下调)每秒:关卡陈述的自动曝光适应速度(真源 autoExposureLerpUpSpeed / LerpDownSpeed),宿主逐帧出图
+        按它把曝光从上一帧的值向测到的目标插过去;本级没有自动曝光链或关卡没陈述答 None。"""
+        names = {chain['adaptation_input'] for chain in (self.post.get('chains') or [])
+                 if chain['kind'] == 'auto_exposure'} - {''}
+        if len(names) != 1:
+            return None
+        value = self._stored(scene, self.POST_VALUES_KEY).get(names.pop())
+        return (float(value[0]), float(value[1])) if value else None
 
     def _unbuilt_inputs(self, tree):
         """此刻没建在树上的图链:只长在它各趟上的输入口无处可写(写下的值记在树上,链建出来时照原样写回)。
@@ -5114,22 +5803,133 @@ class Stack:
                 max(1, render.resolution_y * render.resolution_percentage // 100))
 
     def _chain_signature(self, scene, tree):
-        """图链的拓扑由出图尺寸、各链的分辨率档、开关与视口预览定;没写过分辨率档时按半分辨率(真源 BloomResolution.Half = 2)。"""
+        """图链的拓扑由出图尺寸、各链的分辨率档、开关与视口预览、测光记录与曝光状态在不在定;没写过分辨率档时按半分辨率
+        (真源 BloomResolution.Half = 2)。"""
         remembered = self._stored(scene, self.POST_VALUES_KEY)
         width, height = self._output_size(scene)
-        signature = [width, height] + [float(remembered[name][0]) if name in remembered else 2.0
-                                       for name in sorted(self._chain_inputs())]
         chains = self.post.get('chains') or []
+        signature = [width, height] + [float(remembered[name][0]) if name in remembered else 2.0
+                                       for name in sorted({chain['resolution_input'] for chain in chains})]
         return signature + [1.0 if self._chain_enabled(scene, tree, chain) else 0.0
                             for chain in chains if chain.get('enable_input')] + [
             1.0 if self._viewport_preview(scene, chain) else 0.0 for chain in chains
             if chain['kind'] in self.RENDER_ONLY_KINDS] + [
-            float(len(self._water_objects(scene, chain))) for chain in chains if chain['kind'] == 'water_lighting']
+            float(len(self._water_objects(scene, chain))) for chain in chains if chain['kind'] == 'water_lighting'] + [
+            1.0 if self._exposure_record(scene) else 0.0, 1.0 if self.exposure_state_present(scene) else 0.0,
+            1.0 if self._temporal_record(scene) else 0.0, 1.0 if self.temporal_state_present(scene) else 0.0]
+
+    POST_EXPOSURE_RECORD_KEY = 'ruri_post_exposure_record'
+    EXPOSURE_RECORD_NAME = 'Exposure'
+    # 拒绝时送进主入口的场景色:一眼认得出的错,不是任何画面会有的颜色。
+    EXPOSURE_REFUSED_COLOR = (1.0, 0.0, 1.0)
+
+    @staticmethod
+    def exposure_state_name():
+        """各材质栈从世界读的曝光状态(陈述者 post_exposure)的名字:真源渲染管线每帧把乘在画面上的曝光 E 写成
+        x = E、y = 1/E,角色与不吃曝光的发光拿 1/E 抵掉。没有栈读它答 None;只能有一份。"""
+        names = sorted({name for stack in STACKS for name, (statement, _base) in stack.level_global_bases().items()
+                        if statement == 'post_exposure'})
+        if len(names) > 1:
+            raise RuntimeError('[ruri-post] 曝光状态只能有一份,各栈读的是 {0}'.format(names))
+        return names[0] if names else None
+
+    def exposure_state_present(self, scene):
+        """场景上有没有曝光状态:有没有决定乘在画面上的曝光读不读它、守卫拒不拒绝(见 _applied_exposure 与
+        _refuse_unstated),所以它进图链签名。"""
+        name = self.exposure_state_name()
+        return name is not None and name in scene
+
+    def _applied_exposure(self, tree, scene, metered):
+        """乘在画面上的曝光(档),接到自动曝光链 Drives 指名的口:场景上有宿主陈述的曝光状态就读它 —— 真源每帧乘的是
+        向测到的目标适应过来的那个值(AutoExposureUpdateData 写回相机的 exposureAdaptation),材质读的曝光状态也是它,
+        宿主逐帧出图照关卡的适应速度把它从上一帧的值插过去;没有状态(视口预览、没经宿主出图)就是本帧测到的目标。
+        读状态的驱动只在状态在场时建:目标属性不在时建的驱动,之后属性出现了最终渲染里也一直读 0(实测),所以状态
+        一出现图链就按签名重建。"""
+        name = self.exposure_state_name()
+        if name is None or not self.exposure_state_present(scene):
+            return metered
+        base = next(base for stack in STACKS for global_name, (_statement, base) in stack.level_global_bases().items()
+                    if global_name == name)
+        stated = tree.nodes.new('ShaderNodeMath')
+        stated[self.POST_CHAIN_KEY] = 'auto_exposure'
+        stated.operation = 'ADD'
+        stated.inputs[1].default_value = float(base[0])
+        driver = stated.inputs[0].driver_add('default_value').driver
+        driver.type = 'AVERAGE'
+        variable = driver.variables.new()
+        variable.type = 'SINGLE_PROP'
+        target = variable.targets[0]
+        target.id_type = 'SCENE'
+        target.id = scene
+        target.data_path = '["{0}"][0]'.format(name)
+        stops = tree.nodes.new('ShaderNodeMath')
+        stops[self.POST_CHAIN_KEY] = 'auto_exposure'
+        stops.operation = 'LOGARITHM'
+        tree.links.new(stated.outputs[0], stops.inputs[0])
+        stops.inputs[1].default_value = 2.0
+        return stops.outputs[0]
+
+    def _refuse_unstated(self, tree, scene, delivered):
+        """最终渲染里,自动曝光在测光、场景上却没有宿主陈述的曝光状态,就整帧送品红拒绝出图。材质拿不到本帧的 E,只能
+        由宿主逐帧出图把它写成场景上的曝光状态(这一次出图的状态,不是关卡的内容,材质经视图层属性先找场景);没有它
+        材质落在缺省 E = 1,画面就是错的。有状态时不比较:曝光是前几帧向测到的目标适应过来的,本来就不等于本帧测到的
+        目标。视口照常(它从不出片)。"""
+        if self.exposure_state_name() is None or self.exposure_state_present(scene):
+            return delivered
+        colour = tree.nodes.new('ShaderNodeCombineXYZ')
+        colour[self.POST_CHAIN_KEY] = 'auto_exposure'
+        for axis, component in zip(('X', 'Y', 'Z'), self.EXPOSURE_REFUSED_COLOR):
+            colour.inputs[axis].default_value = component
+        return self._render_only(tree, 'auto_exposure', colour.outputs['Vector'], delivered)
+
+    def _exposure_record(self, scene):
+        return str(scene.get(self.POST_EXPOSURE_RECORD_KEY) or '')
+
+    def record_exposure(self, scene, folder):
+        """开关测光记录:folder 非空时自动曝光链把每一帧测到的档位(单值)写进该目录,宿主读回去写下一帧的曝光状态;
+        空 = 关。记录口长在图链上,开关即重建图链。"""
+        if folder:
+            scene[self.POST_EXPOSURE_RECORD_KEY] = folder
+        elif self.POST_EXPOSURE_RECORD_KEY in scene:
+            del scene[self.POST_EXPOSURE_RECORD_KEY]
+        tree = scene.compositing_node_group
+        if tree is not None and self.POST_SIZE_KEY in tree:
+            del tree[self.POST_SIZE_KEY]
+        return self.refresh_chains(scene)
+
+    def metering_record(self, scene, frame):
+        """宿主读回第 frame 帧测光档位的文件;没开记录答 None。命名只在这里与 _record_metering 两处成对。"""
+        folder = self._exposure_record(scene)
+        return os.path.join(folder, '{0:04d}_{1}.exr'.format(frame, self.EXPOSURE_RECORD_NAME)) if folder else None
+
+    def _record_metering(self, tree, scene, value, folder):
+        """测到的档位写成一像素 EXR。输出文件节点只写图、整个跳过单值口,所以先给档位一张 1×1 的域(域坐标乘零加档位,
+        值逐位不变);文件名里的 #### 静帧渲染也代换成帧号。"""
+        field = self._level_domain(tree, scene, 'auto_exposure', 'record', (1, 1))
+        separate = tree.nodes.new('ShaderNodeSeparateXYZ')
+        separate[self.POST_CHAIN_KEY] = 'auto_exposure'
+        tree.links.new(field, separate.inputs[0])
+        held = tree.nodes.new('ShaderNodeMath')
+        held[self.POST_CHAIN_KEY] = 'auto_exposure'
+        held.operation = 'MULTIPLY_ADD'
+        tree.links.new(separate.outputs['X'], held.inputs[0])
+        held.inputs[1].default_value = 0.0
+        tree.links.new(value, held.inputs[2])
+        output = tree.nodes.new('CompositorNodeOutputFile')
+        output[self.POST_CHAIN_KEY] = 'auto_exposure'
+        output.directory = folder
+        output.file_name = '####_'
+        output.format.media_type = 'IMAGE'
+        output.format.file_format = 'OPEN_EXR'
+        output.format.color_depth = '32'
+        output.format.color_mode = 'BW'
+        item = output.file_output_items.new('FLOAT', self.EXPOSURE_RECORD_NAME)
+        tree.links.new(held.outputs[0], output.inputs[item.name])
 
     POST_VIEWPORT_KEY = 'ruri_post_viewport'
     # 替换场景色的链:视口里不算它 = 视口直接看没补过的渲染结果,是精确的「这条链不在」。
     # 泛光是主入口按强度插过去的一张图,喂什么都不是恒等,只能整条开关(强度 0 就不建,见 _chain_enabled)。
-    RENDER_ONLY_KINDS = ('screen_space_reflection', 'water_lighting')
+    RENDER_ONLY_KINDS = ('screen_space_reflection', 'water_lighting', 'temporal_anti_aliasing')
     # 能在视口里预览的那几种:水面要第二个视图层,视口的合成器只看得到活动视图层。
     PREVIEWABLE_KINDS = ('screen_space_reflection',)
 
@@ -5207,7 +6007,8 @@ class Stack:
         coordinates[self.POST_CHAIN_KEY] = label
         return coordinates.outputs['Normalized']
 
-    CHAIN_KINDS = ('bloom_pyramid', 'screen_space_reflection', 'water_lighting', 'auto_exposure')
+    CHAIN_KINDS = ('bloom_pyramid', 'screen_space_reflection', 'water_lighting', 'auto_exposure',
+                   'temporal_anti_aliasing')
 
     def _build_chains(self, scene, tree, render, stage):
         """场景树里现建各图链。替换场景色的链(屏幕空间反射)先建:它合成后的颜色才是主入口与泛光看到的场景色。
@@ -5225,7 +6026,10 @@ class Stack:
         packed = next(node for node in tree.nodes if node.get(self.POST_PACK_KEY))
         scene_color = None
         for chain in chains:
-            if chain['kind'] == 'screen_space_reflection' and self._chain_enabled(scene, tree, chain):
+            if chain['kind'] == 'screen_space_reflection' and not self._chain_enabled(scene, tree, chain):
+                self._drop_ssr_view_layers(scene, chain)
+                render.update()
+            elif chain['kind'] == 'screen_space_reflection':
                 preview = self._viewport_preview(scene, chain)
                 scene_color = self._screen_space_reflection(tree, scene, render, chain, width, height, preview)
                 if not preview:
@@ -5237,13 +6041,31 @@ class Stack:
             composed = self._water_lighting(tree, scene, render, chain, width, height, beneath)
             if composed is not None:
                 scene_color = self._render_only(tree, chain['kind'], composed, beneath)
-        tree.links.new(scene_color if scene_color is not None else packed.outputs['Vector'],
-                       stage.inputs[self.post['color_in']])
-        driven = []
         for chain in chains:
-            if chain['kind'] == 'auto_exposure' and self._chain_enabled(scene, tree, chain):
-                source = scene_color if scene_color is not None else render.outputs['Image']
-                driven.append((chain, self._auto_exposure(tree, scene, chain, source, width, height)))
+            if chain['kind'] != 'temporal_anti_aliasing':
+                continue
+            folder = self._temporal_record(scene)
+            if not folder or not self.temporal_state_present(scene):
+                self._drop_temporal_view_layers(scene, chain)
+                render.update()
+                continue
+            beneath = scene_color if scene_color is not None else packed.outputs['Vector']
+            resolved = self._temporal_anti_aliasing(tree, scene, render, chain, width, height, beneath, folder)
+            scene_color = self._render_only(tree, chain['kind'], resolved, beneath)
+        metering = [chain for chain in chains if chain['kind'] == 'auto_exposure' and self._chain_enabled(scene, tree, chain)]
+        if len(metering) > 1:
+            raise RuntimeError('[ruri-post] 一帧只有一个曝光,开着的自动曝光链有 {0} 条'.format(len(metering)))
+        folder = self._exposure_record(scene)
+        delivered = scene_color if scene_color is not None else packed.outputs['Vector']
+        driven = []
+        for chain in metering:
+            source = scene_color if scene_color is not None else render.outputs['Image']
+            value = self._auto_exposure(tree, scene, chain, source, width, height)
+            driven.append((chain, self._applied_exposure(tree, scene, value)))
+            if folder:
+                self._record_metering(tree, scene, value, folder)
+            delivered = self._refuse_unstated(tree, scene, delivered)
+        tree.links.new(delivered, stage.inputs[self.post['color_in']])
         for chain in chains:
             if chain['kind'] != 'bloom_pyramid' or not self._chain_enabled(scene, tree, chain):
                 continue
@@ -5272,7 +6094,7 @@ class Stack:
         label = chain['kind']
         passes = {entry['group']: entry for entry in (self.post.get('passes') or {}).values()}
         roles = {role: passes[group] for role, group in chain['roles'].items()}
-        self._ssr_view_layers(scene, chain)
+        self._ssr_view_layers(scene, chain, render.layer)
         render.update()
         sizes = [(width, height)]
         for _level in range(1, self.SSR_LEVELS):
@@ -5376,14 +6198,27 @@ class Stack:
                 return found
         return None
 
+    @staticmethod
+    def _mirror_layer_collections(source, target, skip):
+        """target 层的集合开关(排除、挖空、只间接)照抄 source 层,skip 里的集合不动。"""
+        for source_child, target_child in zip(source.children, target.children):
+            if source_child.collection not in skip:
+                for flag in ('exclude', 'holdout', 'indirect_only'):
+                    value = getattr(source_child, flag)
+                    if getattr(target_child, flag) != value:
+                        setattr(target_child, flag, value)
+            Stack._mirror_layer_collections(source_child, target_child, skip)
+
     def _water_view_layer(self, scene, chain, collections, beneath):
-        """水面层画全部内容 —— 水面像素上的深度、各通道与覆盖询问就是水面自己的,别的像素不读 —— 另开这条链读的
-        通道与覆盖询问的 AOV;其余视图层一律排除水面的集合,它们的颜色与深度就是真源不含水的场景色与深度,
-        链读的那一层(beneath)因此也要出深度。"""
+        """水面层画链读那一层(beneath)画的全部内容再加上水面 —— 水面像素上的深度、各通道与覆盖询问就是水面自己的,
+        别的像素不读 —— 另开这条链读的通道与覆盖询问的 AOV。所以水面层的集合开关照抄 beneath,只有水面集合相反:
+        其余视图层一律排除水面的集合,它们的颜色与深度就是真源不含水的场景色与深度;两层的依赖图也就只差水面,
+        每帧切层时没有别的物体进出。beneath 因此也要出深度,和把混合物体单独交出来的透明通道。"""
         water = scene.view_layers.get(self.WATER_LAYER)
         if water is None:
             water = scene.view_layers.new(self.WATER_LAYER)
         scene.view_layers[beneath].use_pass_z = True
+        scene.view_layers[beneath].eevee.use_pass_transparent = True
         for layer in scene.view_layers:
             for collection in collections:
                 entry = self._layer_entry(layer.layer_collection, collection)
@@ -5392,6 +6227,7 @@ class Stack:
                 excluded = layer != water
                 if entry.exclude != excluded:
                     entry.exclude = excluded
+        self._mirror_layer_collections(scene.view_layers[beneath].layer_collection, water.layer_collection, collections)
         water.use = True
         water.use_pass_z = True
         for spec in chain['layer_passes'].values():
@@ -5415,7 +6251,9 @@ class Stack:
         —— 组里再加缺省,与着色树读视图层属性同一条编码,没写过的全局读 0 落在缺省本身;场景没有世界就是没有关卡,口停在 0。
         关卡图的口(取点落成的组图口,口名 = 槽名)接宿主按关卡建的那一张。"""
         world = scene.world
-        for name in (self.level_global_bases() if world is not None else ()):
+        holders = [(name, 'WORLD', world) for name in (self.level_global_bases() if world is not None else ())]
+        holders.extend((name, 'SCENE', scene) for name in self.scene_time)
+        for name, holder_type, holder in holders:
             for socket, components in ((node.inputs.get(name), (0, 1, 2)), (node.inputs.get(name + '_w'), (3,))):
                 if socket is None:
                     continue
@@ -5427,8 +6265,8 @@ class Stack:
                     variable = driver.variables.new()
                     variable.type = 'SINGLE_PROP'
                     target = variable.targets[0]
-                    target.id_type = 'WORLD'
-                    target.id = world
+                    target.id_type = holder_type
+                    target.id = holder
                     target.data_path = '["{0}"][{1}]'.format(name, component)
         for slot in self.level_images:
             socket = node.inputs.get(slot)
@@ -5439,10 +6277,22 @@ class Stack:
             source.image = self._level_image(slot)
             tree.links.new(source.outputs['Image'], socket)
 
+    WATER_REFLECT_CYCLE = 8
+    # 透射率低到看不见身后时,拆不透明色只是在放大噪声:这个像素的不透明色只有水面的反射与折射读,不许放大到盖过场景。
+    WATER_TRANSMITTANCE_FLOOR = 0.0625
+
     def _water_lighting(self, tree, scene, render, chain, width, height, beneath):
         """水面(HG 的水面屏幕空间反射与 WaterLighting 读屏幕的后半段):没有水面物体时这条链不建,返回 None。场景层的
         深度与颜色是不含水的那份;水面层按同一台相机再画一遍,读它的深度、各通道与覆盖询问。两份深度各转设备深度,
-        场景那份降成半分辨率低深度,反射在半分辨率上追踪,合成在出图分辨率上,返回合成后的场景色。"""
+        场景那份降成半分辨率低深度,反射在半分辨率上追踪,合成在出图分辨率上,返回合成后的场景色。
+
+        反射的时间性:真源本帧 = lerp(追踪, 上一帧, 0.7),抖动八帧一周期,再经 TAA 按周期摊平。八个相位的不动点再取均值,
+        每次追踪的权重都是 1/8(0.7 的历史只决定相位之间怎么分,加起来是一样的),亮度与可信度同样取八次的均值;
+        只取某一相位的不动点,半分辨率的抖动花纹就留在水面反射里。
+
+        先后:真源先合水面再画透明物体,宿主把混合物体直接画进了场景层的颜色。场景层的透明通道交出它们(预乘的颜色,
+        α 是不透明度,没盖到的像素是 0):场景色 = 通道色 + (1 − α) · 不透明色。从场景色里拆出不透明的那份给水面读,水面改了
+        多少再按 (1 − α) 加回场景色:水面外的像素一个字节不变,水面上的雾与特效留在水面之上。"""
         objects = self._water_objects(scene, chain)
         if not objects:
             return None
@@ -5477,7 +6327,7 @@ class Stack:
         def extent(size):
             return (float(size[0]), float(size[1]), 1.0 / size[0], 1.0 / size[1])
 
-        def run(role, coordinate, images, values=None):
+        def run(role, coordinate, images, values=None, frames_back=0):
             entry = roles[role]
             node = tree.nodes.new('CompositorNodeGroup')
             node.node_tree = self.group(entry['group'])
@@ -5497,7 +6347,7 @@ class Stack:
                 self._link_answer(tree, node, name, answer)
             if 'ssrFrameIndex' in entry['sizes'] and node.inputs.get('ssrFrameIndex') is not None:
                 curve = node.inputs['ssrFrameIndex'].driver_add('default_value')
-                curve.driver.expression = 'frame'
+                curve.driver.expression = 'frame + {0}'.format(self.WATER_REFLECT_CYCLE - frames_back)
             self._wire_level_inputs(tree, scene, node, label)
             return node
 
@@ -5508,24 +6358,86 @@ class Stack:
         water_depth = only(run('device_depth', full_field, {'sceneDepth': water.outputs['Depth']}), 'device_depth')
         low = only(run('low_depth', half_field, {'sceneDeviceDepth': scene_depth},
                        {'previousSize': extent((width, height))}), 'low_depth')
-        reflect = run('reflect', half_field, {'waterDeviceDepth': water_depth, 'lowDepth': low, 'sceneColor': beneath},
-                      {'levelSize': extent(half)})
+
+        def computed(kind, operation, first, second):
+            node = tree.nodes.new(kind)
+            node[self.POST_CHAIN_KEY] = label
+            node.operation = operation
+            tree.links.new(first, node.inputs[0])
+            if isinstance(second, float):
+                node.inputs['Scale' if operation == 'SCALE' else 1].default_value = second
+            else:
+                tree.links.new(second, node.inputs[1])
+            return node.outputs[0]
+
+        def scaled(vector, factor):
+            node = tree.nodes.new('ShaderNodeVectorMath')
+            node[self.POST_CHAIN_KEY] = label
+            node.operation = 'SCALE'
+            tree.links.new(vector, node.inputs[0])
+            tree.links.new(factor, node.inputs['Scale'])
+            return node.outputs[0]
+
+        blended = output(render, 'Transparent', '通道')
+        blended_parts = tree.nodes.new('CompositorNodeSeparateColor')
+        blended_parts[self.POST_CHAIN_KEY] = label
+        tree.links.new(blended, blended_parts.inputs['Image'])
+        passing = tree.nodes.new('ShaderNodeMath')
+        passing[self.POST_CHAIN_KEY] = label
+        passing.operation = 'SUBTRACT'
+        passing.inputs[0].default_value = 1.0
+        tree.links.new(blended_parts.outputs['Alpha'], passing.inputs[1])
+        transmittance = passing.outputs[0]
+        uncovered = tree.nodes.new('ShaderNodeVectorMath')
+        uncovered[self.POST_CHAIN_KEY] = label
+        uncovered.operation = 'MAXIMUM'
+        tree.links.new(computed('ShaderNodeVectorMath', 'SUBTRACT', beneath, blended), uncovered.inputs[0])
+        opaque = scaled(uncovered.outputs[0],
+                        computed('ShaderNodeMath', 'POWER',
+                                 computed('ShaderNodeMath', 'MAXIMUM', transmittance, self.WATER_TRANSMITTANCE_FLOOR), -1.0))
+
+        cycle = self.WATER_REFLECT_CYCLE
+        reflect_lighting = reflect_fade = None
+        for frames_back in range(cycle):
+            traced = run('reflect', half_field, {'waterDeviceDepth': water_depth, 'lowDepth': low, 'sceneColor': opaque},
+                         {'levelSize': extent(half)}, frames_back)
+            lighting = computed('ShaderNodeVectorMath', 'SCALE', traced.outputs['ret_lighting'], 1.0 / cycle)
+            fade = computed('ShaderNodeMath', 'MULTIPLY', traced.outputs['ret_fade'], 1.0 / cycle)
+            reflect_lighting = lighting if reflect_lighting is None else computed(
+                'ShaderNodeVectorMath', 'ADD', reflect_lighting, lighting)
+            reflect_fade = fade if reflect_fade is None else computed('ShaderNodeMath', 'ADD', reflect_fade, fade)
         composite = run('composite', full_field, {
-            'sceneColor': beneath, 'sceneDeviceDepth': scene_depth, 'waterDeviceDepth': water_depth,
-            'reflectLighting': reflect.outputs['ret_lighting'], 'reflectFade': reflect.outputs['ret_fade']})
-        return only(composite, 'composite')
+            'sceneColor': opaque, 'sceneDeviceDepth': scene_depth, 'waterDeviceDepth': water_depth,
+            'reflectLighting': reflect_lighting, 'reflectFade': reflect_fade})
+        changed = computed('ShaderNodeVectorMath', 'SUBTRACT', only(composite, 'composite'), opaque)
+        return computed('ShaderNodeVectorMath', 'ADD', beneath, scaled(changed, transmittance))
 
     @staticmethod
-    def _ssr_view_layers(scene, chain):
-        """反射链读的渲染通道:深度与材质存的覆盖询问(一律按颜色 AOV 存,标量询问读它的第一个通道)。"""
+    def _ssr_view_layers(scene, chain, read):
+        """反射链读的渲染通道只登记在链读的那一层(read):深度与材质存的覆盖询问(一律按颜色 AOV 存,标量询问读它的
+        第一个通道)。别的视图层撤下这几格:材质照旧写,渲染器却每采样多累加、回读、再上传给合成器一份没人读的通道。"""
+        names = set(chain['overlays'].values())
         for layer in scene.view_layers:
+            if layer.name != read:
+                for aov in [aov for aov in layer.aovs if aov.name in names]:
+                    layer.aovs.remove(aov)
+                continue
             layer.use_pass_z = True
             present = {aov.name for aov in layer.aovs}
-            for name in sorted(set(chain['overlays'].values())):
+            for name in sorted(names):
                 if name not in present:
                     aov = layer.aovs.add()
                     aov.name = name
                     aov.type = 'COLOR'
+
+    @staticmethod
+    def _drop_ssr_view_layers(scene, chain):
+        """反射链不建时撤下它登记的覆盖询问 AOV:材质照旧写这几格,渲染器却每帧多累加、回读、再上传给合成器一份没人读的
+        通道。深度通道留着(别处也可能要)。"""
+        names = set(chain['overlays'].values())
+        for layer in scene.view_layers:
+            for aov in [aov for aov in layer.aovs if aov.name in names]:
+                layer.aovs.remove(aov)
 
     @staticmethod
     def _link_answer(tree, node, name, answer):
@@ -5796,6 +6708,236 @@ class Stack:
             tree.links.new(levels.outputs['Mean'], resolved.inputs[name])
         return resolved.outputs[resolve['out']]
 
+    POST_TEMPORAL_RECORD_KEY = 'ruri_post_temporal_record'
+    # 宿主逐帧陈述在场景上的时间性状态(这一次出图的,不是关卡的内容):抖动 (x, y)、首帧、快速收敛,再按列的重投影矩阵。
+    TEMPORAL_STATE_NAME = 'ruri_post_temporal_state'
+    TEMPORAL_STATE_LAYOUT = (('taauJitter', 0, 2), ('taauFirstFrame', 2, 1), ('taauFastConverge', 3, 1),
+                             ('taauReprojection0', 4, 4), ('taauReprojection1', 8, 4), ('taauReprojection2', 12, 4),
+                             ('taauReprojection3', 16, 4))
+    TEMPORAL_STATE_LENGTH = 20
+    # 每帧存下、下一帧读回的三份历史:颜色(a 是稳定度)、膨胀后的设备深度、膨胀后的运动向量(a 是物体类别)。
+    TEMPORAL_RECORDS = (('TaaColor', 'RGBA'), ('TaaDepth', 'BW'), ('TaaMotion', 'RGBA'))
+    # 视图层上由本链打开的通道:链不建时只关自己开的那些。
+    TEMPORAL_PASS_KEY = 'ruri_post_temporal_passes'
+
+    # 带历史的图链:每帧读上一帧自己的出图,宿主按帧陈述时间性状态与历史目录(见 record_history)。
+    HISTORY_KINDS = ('temporal_anti_aliasing',)
+
+    def keeps_history(self):
+        """本级有没有带历史的图链:没有就没有谁读宿主陈述的时间性状态,宿主不该陈述它。"""
+        return any(chain['kind'] in self.HISTORY_KINDS for chain in self.post.get('chains') or [])
+
+    def _temporal_record(self, scene):
+        return str(scene.get(self.POST_TEMPORAL_RECORD_KEY) or '')
+
+    def temporal_state_present(self, scene):
+        """场景上有没有宿主陈述的时间性状态:驱动只在状态在时建(目标属性不在时建的驱动,之后属性出现了最终渲染里也一直
+        读 0),所以它进图链签名。"""
+        return self.TEMPORAL_STATE_NAME in scene
+
+    def record_history(self, scene, folder):
+        """开关时间性抗锯齿的历史记录:folder 非空时链把每一帧的历史写进该目录、下一帧按帧号读回;空 = 关,链不建。
+        记录口长在图链上,开关即重建图链。"""
+        if folder:
+            scene[self.POST_TEMPORAL_RECORD_KEY] = folder
+        elif self.POST_TEMPORAL_RECORD_KEY in scene:
+            del scene[self.POST_TEMPORAL_RECORD_KEY]
+        tree = scene.compositing_node_group
+        if tree is not None and self.POST_SIZE_KEY in tree:
+            del tree[self.POST_SIZE_KEY]
+        return self.refresh_chains(scene)
+
+    def history_record(self, scene, frame, name):
+        """第 frame 帧的一份历史文件;没开记录答 None。命名只在这里与 _temporal_anti_aliasing 两处成对。"""
+        folder = self._temporal_record(scene)
+        return os.path.join(folder, '{0:04d}_{1}.exr'.format(frame, name)) if folder else None
+
+    @staticmethod
+    def _temporal_view_layers(scene, chain):
+        """时间性链读的渲染通道:深度、清单声明的通道(运动向量)与材质存的覆盖询问(按颜色 AOV 存);由本链打开的通道
+        记在视图层上。"""
+        for layer in scene.view_layers:
+            layer.use_pass_z = True
+            opened = list(layer.get(Stack.TEMPORAL_PASS_KEY) or [])
+            for spec in chain['layer_passes'].values():
+                if spec['enable'] and not getattr(layer, spec['enable']):
+                    setattr(layer, spec['enable'], True)
+                    opened.append(spec['enable'])
+            if opened:
+                layer[Stack.TEMPORAL_PASS_KEY] = opened
+            present = {aov.name for aov in layer.aovs}
+            for name in sorted(set(chain['overlays'].values())):
+                if name not in present:
+                    aov = layer.aovs.add()
+                    aov.name = name
+                    aov.type = 'COLOR'
+
+    @staticmethod
+    def _drop_temporal_view_layers(scene, chain):
+        """时间性链不建时关掉它打开的通道、撤下它登记的覆盖询问 AOV:向量通道要求渲染器逐帧多求两次前后帧的位置,
+        AOV 是每帧多累加、回读、上传的一份。"""
+        names = set(chain['overlays'].values())
+        for layer in scene.view_layers:
+            opened = list(layer.get(Stack.TEMPORAL_PASS_KEY) or [])
+            for name in opened:
+                setattr(layer, name, False)
+            if Stack.TEMPORAL_PASS_KEY in layer:
+                del layer[Stack.TEMPORAL_PASS_KEY]
+            for aov in [aov for aov in layer.aovs if aov.name in names]:
+                layer.aovs.remove(aov)
+
+    def _state_driver(self, scene, socket, component, index):
+        curve = socket.driver_add('default_value', component) if component is not None else socket.driver_add('default_value')
+        driver = curve.driver
+        driver.type = 'AVERAGE'
+        variable = driver.variables.new()
+        variable.type = 'SINGLE_PROP'
+        target = variable.targets[0]
+        target.id_type = 'SCENE'
+        target.id = scene
+        target.data_path = '["{0}"][{1}]'.format(self.TEMPORAL_STATE_NAME, index)
+
+    def _drive_temporal_state(self, scene, node, entry):
+        """一趟组上由宿主逐帧陈述的口,按载体约定(四维 = 向量口 + _w 口,二维 = z 恒 0 的向量口)逐分量挂驱动读回。"""
+        for name, start, count in self.TEMPORAL_STATE_LAYOUT:
+            socket = node.inputs.get(name) if name in entry['sizes'] else None
+            if socket is None:
+                continue
+            if count == 1:
+                self._state_driver(scene, socket, None, start)
+                continue
+            for component in range(min(count, 3)):
+                self._state_driver(scene, socket, component, start + component)
+            if count == 4 and node.inputs.get(name + '_w') is not None:
+                self._state_driver(scene, node.inputs[name + '_w'], None, start + 3)
+
+    def _history_image(self, tree, scene, label, folder, name):
+        """上一帧的一份历史:半精度 EXR 的图像序列(数据,不做色彩变换;a 与颜色各自独立),合成器图像节点按帧偏移 -1
+        取 —— 第 f 帧读第 f-1 帧写下的那一份;文件不在(这一次出图的首帧)时节点出 0。"""
+        image = _host().scratch(bpy.data.images.new('{0} {1} {2}'.format(self.post['group'], name, scene.name),
+                                                    1, 1, alpha=True, float_buffer=True, is_data=True))
+        image[self.POST_LEVEL_KEY] = scene.name
+        image.source = 'SEQUENCE'
+        image.filepath = os.path.join(folder, '{0:04d}_{1}.exr'.format(1, name))
+        image.colorspace_settings.name = 'Non-Color'
+        image.alpha_mode = 'CHANNEL_PACKED'
+        node = tree.nodes.new('CompositorNodeImage')
+        node[self.POST_CHAIN_KEY] = label
+        node.image = image
+        node.frame_start = 1
+        node.frame_offset = -1
+        node.frame_duration = 1048574
+        node.use_auto_refresh = True
+        return node.outputs['Image']
+
+    def _temporal_anti_aliasing(self, tree, scene, render, chain, width, height, beneath, folder):
+        """时间性抗锯齿(真源桌面档 TAAU 的三趟,算法在生成的内核里):宿主深度转设备深度,宿主的运动向量转真源那张 RT;
+        膨胀读上一帧膨胀后的深度与运动向量,遮罩膨胀,解析读上一帧的历史颜色。上一帧的三份由本链上一帧的输出文件节点
+        写成半精度 EXR,这一帧按帧偏移 -1 读回;首帧没有历史,历史颜色取本帧的场景色(首帧的静止历史权重与稳定度都是 0)。
+        抖动、首帧、快速收敛与重投影矩阵由宿主逐帧陈述在场景上,驱动读回。返回解析后的场景色。"""
+        label = chain['kind']
+        passes = {entry['group']: entry for entry in (self.post.get('passes') or {}).values()}
+        roles = {role: passes[group] for role, group in chain['roles'].items()}
+        self._temporal_view_layers(scene, chain)
+        render.update()
+        layer_inputs = {}
+        for image, spec in chain['layer_passes'].items():
+            socket = render.outputs.get(spec['output'])
+            if socket is None:
+                raise RuntimeError('[ruri-post] 渲染层没有 {0} 通道(视图层打开之后渲染层节点仍不出这个口)'.format(spec['output']))
+            layer_inputs[image] = socket
+        for image, aov in chain['overlays'].items():
+            socket = render.outputs.get(aov)
+            if socket is None:
+                raise RuntimeError('[ruri-post] 渲染层没有 AOV {0}(视层登记之后渲染层节点仍不出这个口)'.format(aov))
+            layer_inputs[image] = socket
+        coordinates = tree.nodes.new('CompositorNodeImageCoordinates')
+        coordinates[self.POST_CHAIN_KEY] = label
+        tree.links.new(render.outputs['Image'], coordinates.inputs['Image'])
+        field = coordinates.outputs['Normalized']
+        camera = self._ssr_camera(tree, render, label, False)
+        fixed = {'taauScreenSize': (float(width), float(height), 1.0 / width, 1.0 / height),
+                 'taauFrameAspect': float(height) / float(width)}
+        stated = {name for name, _start, _count in self.TEMPORAL_STATE_LAYOUT}
+        if set(fixed) | stated | {'ssrZBufferParams'} != set(chain['geometry']):
+            raise RuntimeError('[ruri-post] 时间性链按帧给的是 {0},清单声明的是 {1}'.format(
+                sorted(set(fixed) | stated | {'ssrZBufferParams'}), sorted(chain['geometry'])))
+
+        def nd(kind):
+            node = tree.nodes.new(kind)
+            node[self.POST_CHAIN_KEY] = label
+            return node
+
+        def run(role, images):
+            entry = roles[role]
+            node = nd('CompositorNodeGroup')
+            node.node_tree = self.group(entry['group'])
+            tree.links.new(field, node.inputs[entry['coords'][0]])
+            if set(images) != set(entry['images']):
+                raise RuntimeError('[ruri-post] {0} 要图 {1},链给了 {2}'.format(
+                    entry['group'], sorted(entry['images']), sorted(images)))
+            for name, image in images.items():
+                tree.links.new(image, node.inputs[name])
+            for name, value in fixed.items():
+                if name in entry['sizes']:
+                    self._write_input(node, name, value, entry['sizes'][name])
+            for name, answer in camera.items():
+                self._link_answer(tree, node, name, answer)
+            self._drive_temporal_state(scene, node, entry)
+            return node
+
+        def only(node, role):
+            return node.outputs[roles[role]['out']]
+
+        def packed(rgb, alpha):
+            node = nd('CompositorNodeSetAlpha')
+            node.inputs['Type'].default_value = 'Replace Alpha'
+            tree.links.new(rgb, node.inputs['Image'])
+            tree.links.new(alpha, node.inputs['Alpha'])
+            return node.outputs['Image']
+
+        histories = {name: self._history_image(tree, scene, label, folder, name) for name, _mode in self.TEMPORAL_RECORDS}
+        first_index = next(start for name, start, _count in self.TEMPORAL_STATE_LAYOUT if name == 'taauFirstFrame')
+        first = nd('ShaderNodeMath')
+        first.operation = 'GREATER_THAN'
+        first.inputs[1].default_value = 0.5
+        self._state_driver(scene, first.inputs[0], None, first_index)
+        chooser = nd('GeometryNodeSwitch')
+        chooser.input_type = 'RGBA'
+        tree.links.new(first.outputs[0], chooser.inputs['Switch'])
+        tree.links.new(histories['TaaColor'], chooser.inputs['False'])
+        tree.links.new(beneath, chooser.inputs['True'])
+        device = only(run('device_depth', {'sceneDepth': render.outputs['Depth']}), 'device_depth')
+        motion = run('motion', {name: layer_inputs[name] for name in roles['motion']['images']})
+        motion_image = packed(motion.outputs['ret_motion'], motion.outputs['ret_tag'])
+        dilated = run('dilation', {'deviceDepth': device, 'sceneMotion': motion_image,
+                                   'previousDepth': histories['TaaDepth'], 'previousMotion': histories['TaaMotion']})
+        dilated_image = packed(dilated.outputs['ret_motion'], dilated.outputs['ret_tag'])
+        mask = only(run('mask_dilation', {'dilatedMotion': dilated_image}), 'mask_dilation')
+        resolved = run('resolve', {'sceneColor': beneath, 'deviceDepth': device, 'dilatedMotion': dilated_image,
+                                   'dilatedMask': mask, 'historyColor': chooser.outputs[0]})
+        written = {'TaaColor': packed(resolved.outputs['ret_color'], resolved.outputs['ret_stability']),
+                   'TaaDepth': dilated.outputs['ret_depth'], 'TaaMotion': dilated_image}
+        output = nd('CompositorNodeOutputFile')
+        output.directory = folder
+        output.file_name = '####_'
+        output.format.media_type = 'IMAGE'
+        output.format.file_format = 'OPEN_EXR'
+        output.format.color_depth = '16'
+        output.format.color_mode = 'RGBA'
+        output.format.exr_codec = 'NONE'
+        for name, mode in self.TEMPORAL_RECORDS:
+            item = output.file_output_items.new('RGBA' if mode == 'RGBA' else 'FLOAT', name)
+            if mode != 'RGBA':
+                item.override_node_format = True
+                item.format.media_type = 'IMAGE'
+                item.format.file_format = 'OPEN_EXR'
+                item.format.color_depth = '16'
+                item.format.color_mode = mode
+                item.format.exr_codec = 'NONE'
+            tree.links.new(written[name], output.inputs[item.name])
+        return resolved.outputs['ret_color']
+
     def refresh_chains(self, scene):
         """出图尺寸、分辨率档或哪条链该开变了就重建图链(级数与各级尺寸都随它们);主入口不动,新建的各趟照主入口此刻的值
         取它们的宿主输入(_derive_passes)。"""
@@ -5818,14 +6960,34 @@ class Stack:
 
     @staticmethod
     @bpy.app.handlers.persistent
+    def refresh_chains_for_render(scene, *_arguments):
+        """后台会话没有计时器:脚本改了出图尺寸,图链的各级尺寸就还是旧的,渲出来静默地错。开渲这一刻宿主还没读合成树,
+        重判一次(签名没变就是一次比较);这次渲染不合成就不读合成树,也就不判(工作台出不了图链要读的 AOV)。重建了 ——
+        建到一半抛错也算 —— 就在这里让依赖图落定:留给渲染流程那次刷新,它重建求值场景时读到空的原件 Base,当场崩。"""
+        if not scene.render.use_compositing:
+            return
+        rebuilt = False
+        try:
+            for stack in STACKS:
+                if stack.post is not None:
+                    rebuilt = stack.refresh_chains(scene) or rebuilt
+        except Exception:
+            rebuilt = True
+            raise
+        finally:
+            if rebuilt:
+                bpy.context.view_layer.update()
+
+    @staticmethod
+    @bpy.app.handlers.persistent
     def sync_post_chains(scene, depsgraph):
         """场景合成树被改过 → 把面板上拧过的旋钮记回场景(合成树是临时数据、存盘不带,旋钮只有记在场景上才随文件走),
         旋钮变了就让图链各趟上的同名口跟上主入口(_derive_passes),各后处理级的图链重判排到下一拍。面板拧的是主入口
         上的口,Blender 不给回调,只能依赖图落定后看这一拍更新的数据块里有没有这棵树;没被改就一行都不多付。
 
         图链不在这里重建:重建会删掉级域图,而同一轮依赖图更新里排在后面的处理器还在逐条读这一轮的更新,读到的
-        是已释放的原件(实测开文件后第一拍当场崩)。交给计时器,落在依赖图更新之外;后台没有事件循环,改图链的
-        脚本走 set_extra / set_viewport_preview / refresh_chains,它们自己重判。"""
+        是已释放的原件(实测开文件后第一拍当场崩)。交给计时器,落在依赖图更新之外;后台没有事件循环,由
+        refresh_chains_for_render 在开渲时重判。"""
         tree = scene.compositing_node_group
         if tree is None or not any(isinstance(update.id, bpy.types.CompositorNodeTree) and update.id.original == tree
                                    for update in depsgraph.updates):
@@ -5977,16 +7139,33 @@ class Stack:
                 raise RuntimeError('[Ruri] 宿主世界基与生成期声明的不一致:宿主 {0},清单 {1}。'
                                    '模板组按清单那份物化,照这样挂上去世界量全按错轴算 -- 拒绝加载,'
                                    '改配方的 Host.WorldBasis 后重新生成。'.format(answer, stated))
+        if self.sky is not None:
+            getattr(host, self.host['register_sky_stage_fn'])(self)
+            if self.engine_global_sources:
+                getattr(host, self.host['register_level_globals_fn'])(self.level_global_bases)
+            if self.scene_time:
+                host.register_scene_time(self.scene_time_scales)
+            if self.texel_sizes:
+                host.register_texel_sizes(self.texel_size_bases)
+            if self.render_footprint_attributes():
+                host.register_render_footprints(self.render_footprint_attributes)
+            if self.level_images:
+                getattr(host, self.host['register_volume_textures_fn'])(self.level_image_layouts)
+            return
         if self.post is not None:
             fn = self.host.get('register_post_stage_fn')
             if fn:
                 getattr(host, fn)(self)
             if self.engine_global_sources:
                 getattr(host, self.host['register_level_globals_fn'])(self.level_global_bases)
+            if self.scene_time:
+                host.register_scene_time(self.scene_time_scales)
             if self.level_images:
                 getattr(host, self.host['register_volume_textures_fn'])(self.level_image_layouts)
             if self.sync_post_chains not in bpy.app.handlers.depsgraph_update_post:
                 bpy.app.handlers.depsgraph_update_post.append(self.sync_post_chains)
+            if bpy.app.background and self.refresh_chains_for_render not in bpy.app.handlers.render_init:
+                bpy.app.handlers.render_init.append(self.refresh_chains_for_render)
             return
         getattr(host, self.host['register_fn'])(self.provider)
         host.register_material_compile(self.compile_all)
@@ -5996,8 +7175,10 @@ class Stack:
         host.register_camera_stage(self.push_screen_size)
         host.register_rig_stage(self.apply_rig_basis)
         host.register_capability_rewire(self.rewire_capabilities)
+        host.register_capability_reads(self.capability_reads)
         getattr(host, self.host['register_level_globals_fn'])(self.level_global_bases)
         getattr(host, self.host['register_volume_textures_fn'])(self.level_image_layouts)
+        host.register_scene_time(self.scene_time_scales)
         host.register_object_attributes(self.object_attribute_bases)
         host.register_texel_sizes(self.texel_size_bases)
         host.register_light_parameters(self.light_parameter_attributes)
@@ -6021,14 +7202,31 @@ class Stack:
 
     def unregister_host(self):
         host = self._host_module()
+        if self.sky is not None:
+            getattr(host, self.host['unregister_sky_stage_fn'])(self)
+            if self.engine_global_sources:
+                getattr(host, self.host['unregister_level_globals_fn'])(self.level_global_bases)
+            if self.scene_time:
+                host.unregister_scene_time(self.scene_time_scales)
+            if self.texel_sizes:
+                host.unregister_texel_sizes(self.texel_size_bases)
+            if self.render_footprint_attributes():
+                host.unregister_render_footprints(self.render_footprint_attributes)
+            if self.level_images:
+                getattr(host, self.host['unregister_volume_textures_fn'])(self.level_image_layouts)
+            return
         if self.post is not None:
             if self.sync_post_chains in bpy.app.handlers.depsgraph_update_post:
                 bpy.app.handlers.depsgraph_update_post.remove(self.sync_post_chains)
+            if self.refresh_chains_for_render in bpy.app.handlers.render_init:
+                bpy.app.handlers.render_init.remove(self.refresh_chains_for_render)
             fn = self.host.get('unregister_post_stage_fn')
             if fn:
                 getattr(host, fn)(self)
             if self.engine_global_sources:
                 getattr(host, self.host['unregister_level_globals_fn'])(self.level_global_bases)
+            if self.scene_time:
+                host.unregister_scene_time(self.scene_time_scales)
             if self.level_images:
                 getattr(host, self.host['unregister_volume_textures_fn'])(self.level_image_layouts)
             return
@@ -6047,8 +7245,10 @@ class Stack:
         host.unregister_camera_stage(self.push_screen_size)
         host.unregister_rig_stage(self.apply_rig_basis)
         host.unregister_capability_rewire(self.rewire_capabilities)
+        host.unregister_capability_reads(self.capability_reads)
         getattr(host, self.host['unregister_level_globals_fn'])(self.level_global_bases)
         getattr(host, self.host['unregister_volume_textures_fn'])(self.level_image_layouts)
+        host.unregister_scene_time(self.scene_time_scales)
         host.unregister_object_attributes(self.object_attribute_bases)
         host.unregister_texel_sizes(self.texel_size_bases)
         host.unregister_light_parameters(self.light_parameter_attributes)
@@ -6080,14 +7280,19 @@ def retire_generation():
     """换代:清掉本平台各栈这一代留在文件里的东西,随后由 compile_all 照记录重编材质、顶点阶段对挂着旧树的对象重生成顶点腿。
     认人只用本平台自己的词汇:带本平台各栈栈键(ruri_stack)的数据块(模板组与随组带进来的图、材质、物体……;换代前的
     各代都按栈键认,不论 stamp)、点着本平台组名的带 stamp 的组、顶点腿的树名前缀、后处理级的合成树名与图名前缀、
-    模板材质的键。别的平台的组一个不碰。材质的记录与口上的值一概不碰(调用方先 settle_inputs 把口上的值记回记录)。
-    进程态随之作废。返回清掉几个。"""
+    模板材质的键。别的平台的组一个不碰。本文件拥有、却画着别的文件里别代模板组的材质(link 材质的本地拷贝)一并放开那几张组,
+    与画着本文件模板组的一样照记录重编;组节点一没树宿主就按口序删口上的动画,所以先把这些材质的动画改按口名写
+    (_name_socket_animation,重编时 Stack.recompile 再接回),NLA 轨道带不过去就在动任何东西之前拒绝。材质的记录与口上的值
+    一概不碰(调用方先 settle_inputs 把口上的值记回记录)。天空栈在世界上建的相机支先按口名记下(Stack.sky_branches),
+    旧一代清掉之后用这一代的模板组照着重建。进程态随之作废。返回清掉几个。"""
+    skies = [(stack, stack.sky_branches()) for stack in STACKS if stack.sky is not None]
     RIG_DRIVEN.clear()
     RIG_SCANNED[0] = False
     vertex_prefixes = tuple(stack.VTX_TREE_PREFIX for stack in STACKS if stack.post is None)
     scene_trees = {stack.post['scene_tree'] for stack in STACKS if stack.post is not None}
     post_prefixes = tuple(stack.post['group'] + ' ' for stack in STACKS if stack.post is not None)
     owners = {stack.PANEL_KEY for stack in STACKS}
+    stamps = {stack.PANEL_KEY: stack.STAMP for stack in STACKS if stack.post is None}
     group_names = {name for stack in STACKS for name in stack.group_names}
     doomed = {}
     for kind in _APPENDED_KINDS:
@@ -6106,8 +7311,27 @@ def retire_generation():
     for image in bpy.data.images:
         if image.library is None and image.name.startswith(post_prefixes):
             doomed[image.as_pointer()] = image
+    recompiled = []
+    released = []
+    for material in bpy.data.materials:
+        if material.library is not None or material.node_tree is None or material.get(Stack.TEMPLATE_KEY) is not None \
+                or material.get('ruri_uber_stack') not in stamps:
+            continue
+        instances = [node for node in material.node_tree.nodes if Stack._generated(node)]
+        foreign = [node for node in instances if node.node_tree.library is not None
+                   and node.node_tree.get('ruri_stamp') != stamps[material['ruri_uber_stack']]]
+        if foreign or any(node.node_tree.as_pointer() in doomed for node in instances):
+            recompiled.append(material)
+            released.extend(foreign)
+    _refuse_nla(recompiled)
+    for material in recompiled:
+        _name_socket_animation(material)
+    for node in released:
+        node.node_tree = None
     if doomed:
         bpy.data.batch_remove(list(doomed.values()))
+    for stack, found in skies:
+        stack.rebuild_sky_branches(found)
     return len(doomed)
 
 

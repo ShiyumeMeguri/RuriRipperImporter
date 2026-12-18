@@ -2,7 +2,7 @@
   "host": "Substance",
   "family": "Endfield",
   "stack": "ruri_character_uber_endfield",
-  "identity": "08cc9581c4c53089",
+  "identity": "0916008d499c2bd5",
   "shader": "Ruri_Endfield_Uber.glsl",
   "generated": "Ruri.RenderPipelines.Generator — 勿手改;改真源后重跑 codegen",
   "operations": [
@@ -79,9 +79,17 @@
     "keywords": [
       "DISABLE_DRAW_UNDER_HAIR",
       "MAIN_LIGHT_CALCULATE_SHADOWS",
+      "SKINNING_CACHE_PULL",
+      "SKINNING_VERTEX",
       "_NORMALMAP"
     ],
     "uniforms": [
+      {
+        "name": "RuriSpecCube0HDR",
+        "type": "vec4",
+        "widget": "Vector",
+        "srgb": false
+      },
       {
         "name": "_AlphaClip",
         "type": "bool",
@@ -159,6 +167,30 @@
         "type": "vec4",
         "widget": "Color",
         "srgb": true
+      },
+      {
+        "name": "_BaseMapUVRotateMat",
+        "type": "vec4",
+        "widget": "Vector",
+        "srgb": false
+      },
+      {
+        "name": "_BaseMapUVSpeed",
+        "type": "vec4",
+        "widget": "Vector",
+        "srgb": false
+      },
+      {
+        "name": "_BaseMapUVWeights",
+        "type": "vec4",
+        "widget": "Vector",
+        "srgb": false
+      },
+      {
+        "name": "_BaseMapUseDisturb",
+        "type": "float",
+        "widget": "Range",
+        "srgb": false
       },
       {
         "name": "_BaseMap_ST",
@@ -755,6 +787,12 @@
         "srgb": true
       },
       {
+        "name": "_HeadBoneIndex",
+        "type": "int",
+        "widget": "Int",
+        "srgb": false
+      },
+      {
         "name": "_HighlightMapVector",
         "type": "vec4",
         "widget": "Vector",
@@ -806,36 +844,6 @@
         "name": "_LineValue",
         "type": "float",
         "widget": "Range",
-        "srgb": false
-      },
-      {
-        "name": "_MainTexUVRotateMat",
-        "type": "vec4",
-        "widget": "Vector",
-        "srgb": false
-      },
-      {
-        "name": "_MainTexUVSpeed",
-        "type": "vec4",
-        "widget": "Vector",
-        "srgb": false
-      },
-      {
-        "name": "_MainTexUVWeights",
-        "type": "vec4",
-        "widget": "Vector",
-        "srgb": false
-      },
-      {
-        "name": "_MainTexUseDisturb",
-        "type": "float",
-        "widget": "Range",
-        "srgb": false
-      },
-      {
-        "name": "_MainTex_ST",
-        "type": "vec4",
-        "widget": "Vector",
         "srgb": false
       },
       {
@@ -1523,9 +1531,15 @@
         "srgb": false
       },
       {
-        "name": "unity_SpecCube0_HDR",
-        "type": "vec4",
-        "widget": "Vector",
+        "name": "metallic",
+        "type": "float",
+        "widget": "Range",
+        "srgb": false
+      },
+      {
+        "name": "roughness",
+        "type": "float",
+        "widget": "Range",
         "srgb": false
       }
     ],
@@ -1899,31 +1913,6 @@
       "Sources": [
         {
           "Source": "_LineMap",
-          "Channels": "rgba",
-          "Operation": ""
-        }
-      ]
-    },
-    {
-      "Kind": "RawTexture",
-      "Id": "_MainTex",
-      "Semantic": "",
-      "Components": 4,
-      "Encoding": "",
-      "Format": "",
-      "Absent": [
-        1,
-        1,
-        1,
-        1
-      ],
-      "Label": "Main Tex",
-      "Declaration": "",
-      "Getter": "",
-      "MeshMap": "",
-      "Sources": [
-        {
-          "Source": "_MainTex",
           "Channels": "rgba",
           "Operation": ""
         }
@@ -2984,40 +2973,6 @@
       "Reshaped": false
     },
     {
-      "Source": "_MainTex",
-      "Lanes": [
-        {
-          "Input": "_MainTex",
-          "Component": 0,
-          "Operation": "",
-          "Constant": 0,
-          "Absent": 1
-        },
-        {
-          "Input": "_MainTex",
-          "Component": 1,
-          "Operation": "",
-          "Constant": 0,
-          "Absent": 1
-        },
-        {
-          "Input": "_MainTex",
-          "Component": 2,
-          "Operation": "",
-          "Constant": 0,
-          "Absent": 1
-        },
-        {
-          "Input": "_MainTex",
-          "Component": 3,
-          "Operation": "",
-          "Constant": 0,
-          "Absent": 1
-        }
-      ],
-      "Reshaped": false
-    },
-    {
       "Source": "_MaskTex",
       "Lanes": [
         {
@@ -3574,6 +3529,7 @@
     "_ClearCoatMask:打包覆盖之外的 gba 位 → 余量原样槽位 _ClearCoatMask_gba",
     "_ParallaxTex:打包覆盖之外的 gba 位 → 余量原样槽位 _ParallaxTex_gba",
     "纹理形参特化:SampleNormal(_BumpMap) → SampleNormal_BumpMap(源纹理已拆进宿主通道,GLSL 无法把它当采样器传参)",
+    "能力 MotionVectorTag(MarkMotionVector/1):宿主无兑现 → 缺席值 0.0(Identity)",
     "能力 MainLight(GetMainLight/0):@body 兑现(镜像体 + 引擎态)",
     "能力 ShadowAttenuation(MainLightRealtimeShadow/1):宿主无兑现 → 缺席值 1.0(Identity)",
     "能力 ScreenSpaceShadowMask(LoadScreenSpaceShadowMask/2):宿主无兑现 → 缺席值 float2(1.0, 1.0)(Identity)",
@@ -3581,6 +3537,7 @@
     "能力 ScreenDepth(SampleSceneDepth/1):宿主无兑现 → 缺席值 0.0(Declared)",
     "能力 ScreenSurfaceClass(LoadScreenSurfaceClass/1):宿主无兑现 → 缺席值 0.0(Declared)",
     "能力 MultiplyFrame(WriteMultiplyFrame/2):宿主兑现 = ruriTransparentFrame(factor, coverage)",
+    "uniform RuriSpecCube0HDR:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _BaseMap_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _BlendTex_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _DirectionalShadowParams:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
@@ -3589,7 +3546,6 @@
     "uniform _FurMap_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _LineMap_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _MainLightLayerMask:uint 引擎位(SP 面板不认 uint、.mat 无 uint 覆写链)→ const 初始化器真值",
-    "uniform _MainTex_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _MaskTex_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _NormalMapUseDisturb:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _NormalMap_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
@@ -3600,7 +3556,6 @@
     "uniform _TaaFrameInfo:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _VFXParams0:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
     "uniform _VFXSpecialBlendTex_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
-    "uniform _VFXSpecialMainTex_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)",
-    "uniform unity_SpecCube0_HDR:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)"
+    "uniform _VFXSpecialMainTex_ST:无标签但有初始化器缺省 → 注解参数(组 R 引擎态,缺省同 Blender 腿)"
   ]
 }

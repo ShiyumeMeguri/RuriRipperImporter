@@ -24,9 +24,22 @@ CONTROLLERS = "dynamicassets/gameplay/animatorcontrollers"
 CUTSCENES = "dynamicassets/cutscene"
 SCRIPTS = "dynamicassets/gameplay/scripts"
 
+#: The type prefix a layer's file name starts with, by what the layer holds: a character is the prefab of its rig, a clip
+#: an animation; the rest of the name is the source's own, lower case.
+PREFAB = "P"
+ANIMATION = "A"
+
 #: The two file formats a layer is written in, by extension.
 TEXT = "usda"
 BINARY = "usdc"
+
+
+def typed(prefix, stem):
+    """``stem`` as the file name of an asset of the type ``prefix`` names: the prefix upper case, the rest lower case,
+    a stem that already starts with the prefix keeping it once."""
+    lowered = stem.lower()
+    head = prefix.lower() + "_"
+    return prefix + "_" + (lowered[len(head):] if lowered.startswith(head) else lowered)
 
 
 class Layout:
@@ -50,11 +63,11 @@ class Layout:
     def character(self, name):
         stem = name + CHARACTER_SUFFIX
         folder = os.path.join(self.base, *CHARACTERS.split("/"), stem)
-        return os.path.join(folder, "{0}.{1}".format(stem, self.extension))
+        return os.path.join(folder, "{0}.{1}".format(typed(PREFAB, stem), self.extension))
 
     def animation(self, name, clip):
         folder = os.path.join(self.base, *CHARACTERS.split("/"), name + CHARACTER_SUFFIX, ANIMATIONS)
-        return os.path.join(folder, "{0}.{1}".format(clip, self.extension))
+        return os.path.join(folder, "{0}.{1}".format(typed(ANIMATION, clip), self.extension))
 
     def clip(self, stem):
         folder = os.path.join(self.base, *CLIPS.split("/"), stem)

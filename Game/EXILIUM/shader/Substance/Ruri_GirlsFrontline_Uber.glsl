@@ -37,9 +37,7 @@
 #define asuint floatBitsToUint
 #define asfloat uintBitsToFloat
 #define asint floatBitsToInt
-#define UNITY_BRANCH
-#define UNITY_LOOP
-#define UNITY_FLATTEN
+#define RURI_LOOP
 
 float  saturate(float v)  { return clamp(v, 0.0, 1.0); }
 vec2   saturate(vec2 v)   { return clamp(v, vec2(0.0), vec2(1.0)); }
@@ -85,7 +83,7 @@ vec4   rcp(vec4 x)  { return vec4(1.0) / x; }
 void clip(float x) { if (x < 0.0) discard; }
 void clip(vec4 x)  { if (any(lessThan(x, vec4(0.0)))) discard; }
 
-// 附加光循环(URP 非聚簇形;灯数经能力兑现,缺席=0 → 死循环体被编译器消除)。
+// 附加光循环(RuriRP 非聚簇形;灯数经能力兑现,缺席=0 → 死循环体被编译器消除)。
 #define LIGHT_LOOP_BEGIN(count) for (uint lightIndex = 0u; lightIndex < count; ++lightIndex) {
 #define LIGHT_LOOP_END }
 
@@ -119,8 +117,6 @@ uniform_specialization bool MAIN_LIGHT_CALCULATE_SHADOWS;
 uniform_specialization bool _NORMALMAP;
 //: param custom { "default": "", "default_color": [0.2158605, 0.2158605, 0.2158605, 0.5], "label": "Blend Tex", "usage": "texture", "group": "2 贴图" }
 uniform sampler2D _BlendTex;
-//: param custom { "default": "", "default_color": [1.0, 1.0, 1.0, 1.0], "label": "MainTex", "usage": "texture", "group": "2 贴图" }
-uniform sampler2D _MainTex;
 //: param custom { "default": "", "default_color": [1.0, 1.0, 1.0, 1.0], "label": "RMO Map (RGB)", "usage": "texture", "group": "2 贴图" }
 uniform sampler2D _RMOTex;
 //: param custom { "default": "", "default_color": [1.0, 1.0, 1.0, 1.0], "label": "Diffuse Ramp Map", "usage": "texture", "group": "2 贴图" }
@@ -130,6 +126,8 @@ uniform sampler2D _Specularmap;
 //: param custom { "default": "", "default_color": [1.0, 1.0, 0.0, 0.0], "label": "_BumpMap 余量(ba)", "usage": "texture", "group": "2 贴图" }
 uniform sampler2D _BumpMap_ba;
 const float INV_PI = 0.31830987;
+//: param custom { "default": [1, 1, 0, 0], "label": "RuriSpecCube0HDR", "group": "R 引擎态" }
+uniform vec4 RuriSpecCube0HDR;
 //: param custom { "default": false, "label": "Adjust Shadow Bias", "group": "Stocking" }
 uniform bool _AdjustShadowBias;
 //: param custom { "default": 0, "label": "Anisotropic GGX", "min": -1, "max": 1, "group": "Stocking" }
@@ -203,9 +201,15 @@ uniform bool _UseRampMap;
 uniform bool _UseSpecularUV2;
 //: param custom { "default": false, "label": "Use Stocking Falloff", "group": "Stocking" }
 uniform bool _UseStockingFalloff;
+//: param custom { "default": [1, 1, 1, 1], "label": "Base Color", "widget": "color", "srgb": true, "group": "参数" }
+uniform vec4 baseColor;
 const uint lightIndex = uint(0);
-//: param custom { "default": [1, 1, 0, 0], "label": "unity_SpecCube0_HDR", "group": "R 引擎态" }
-uniform vec4 unity_SpecCube0_HDR;
+//: param custom { "default": 0, "label": "Metallic", "min": 0, "max": 1, "group": "参数" }
+uniform float metallic;
+//: param custom { "default": 0.5, "label": "Roughness", "min": 0, "max": 1, "group": "参数" }
+uniform float roughness;
+//: param custom { "default": 0.5, "label": "Specular", "min": 0, "max": 1, "group": "参数" }
+uniform float specular;
 //----------------------------------------------------------------------endregion
 
 //----------------------------------------------------------------------region 宿主库
@@ -267,6 +271,7 @@ struct CharaVaryings {
     vec4 uv1;
     vec2 uv0zw;
     vec2 uv2;
+    uint skinMatrixBase;
     vec4 positionNDC;
     vec4 color;
     vec4 positionCS;
@@ -279,16 +284,6 @@ struct GBufferData {
     float occlusion;
     vec3 normalWS;
     uint materialFlags;
-    float depth;
-    vec4 shadowMask;
-    uint meshRenderingLayers;
-};
-
-struct GBufferFragOutput {
-    vec4 gBuffer0;
-    vec4 gBuffer1;
-    vec4 gBuffer2;
-    vec4 color;
     float depth;
     vec4 shadowMask;
     uint meshRenderingLayers;
@@ -340,6 +335,7 @@ struct RuriData {
     vec3 H;
     vec3 camFwd;
     Light mainLight;
+    float mainLightIntensity;
     vec3 adjustedLightDir;
     float adjXZ_x;
     float adjXZ_z;
@@ -382,21 +378,56 @@ struct RuriData {
 
 struct RuriGBufferData {
     float alpha;
+    float baseWeight;
     vec3 baseColor;
-    float roughness;
+    float baseDiffuseRoughness;
     float metallic;
-    float occlusion;
     float specular;
+    vec3 specularColor;
+    float roughness;
+    float specularIor;
+    float specularRoughnessAnisotropy;
+    float transmissionWeight;
+    vec3 transmissionColor;
+    float transmissionDepth;
+    vec3 transmissionScatter;
+    float transmissionScatterAnisotropy;
+    float transmissionDispersionScale;
+    float transmissionDispersionAbbeNumber;
+    float subsurfaceWeight;
+    vec3 subsurfaceColor;
+    float subsurfaceRadius;
+    vec3 subsurfaceRadiusScale;
+    float subsurfaceScatterAnisotropy;
+    float fuzzWeight;
+    vec3 fuzzColor;
+    float fuzzRoughness;
+    float coatWeight;
+    vec3 coatColor;
+    float coatRoughness;
+    float coatRoughnessAnisotropy;
+    float coatIor;
+    float coatDarkening;
+    float thinFilmWeight;
+    float thinFilmThickness;
+    float thinFilmIor;
+    float emissionLuminance;
+    vec3 emissionColor;
+    bool geometryThinWalled;
+    vec3 normalWS;
+    vec3 geometryCoatNormal;
+    vec3 geometryTangent;
+    vec3 geometryCoatTangent;
+    float occlusion;
     float lightBlock;
     float lightSky;
     uint materialFlags;
     uint shadingModel;
     vec4 customData;
-    vec3 normalWS;
     float depth;
     vec4 shadowMask;
     uint meshRenderingLayers;
-    vec4 globalIllumination;
+    vec4 gi;
 };
 
 struct SceneVaryings {
@@ -407,15 +438,18 @@ struct SceneVaryings {
     vec4 tangentWS;
     vec2 voxelUV;
     vec3 voxelLitColor;
-    vec2 staticLightmapUV;
     vec4 positionNDC;
     vec4 color;
-    vec2 voxelSliceMaterial;
+    uint2 voxelSliceMaterial;
     vec2 voxelMaterialIris;
     vec2 uv1;
     vec2 uv2;
     vec2 voxelBlockLight;
     vec4 positionCS;
+};
+
+struct SurfaceFragOutput {
+    vec4 gBuffer0;
 };
 
 //----------------------------------------------------------------------endregion
@@ -430,21 +464,10 @@ CharaVaryings ruriZeroCharaVaryings() {
     v.uv1 = vec4(0.0);
     v.uv0zw = vec2(0.0);
     v.uv2 = vec2(0.0);
+    v.skinMatrixBase = uint(0);
     v.positionNDC = vec4(0.0);
     v.color = vec4(0.0);
     v.positionCS = vec4(0.0);
-    return v;
-}
-
-GBufferFragOutput ruriZeroGBufferFragOutput() {
-    GBufferFragOutput v;
-    v.gBuffer0 = vec4(0.0);
-    v.gBuffer1 = vec4(0.0);
-    v.gBuffer2 = vec4(0.0);
-    v.color = vec4(0.0);
-    v.depth = 0.0;
-    v.shadowMask = vec4(0.0);
-    v.meshRenderingLayers = uint(0);
     return v;
 }
 
@@ -499,6 +522,7 @@ RuriData ruriZeroRuriData() {
     v.H = vec3(0.0);
     v.camFwd = vec3(0.0);
     v.mainLight = ruriZeroLight();
+    v.mainLightIntensity = 0.0;
     v.adjustedLightDir = vec3(0.0);
     v.adjXZ_x = 0.0;
     v.adjXZ_z = 0.0;
@@ -543,21 +567,56 @@ RuriData ruriZeroRuriData() {
 RuriGBufferData ruriZeroRuriGBufferData() {
     RuriGBufferData v;
     v.alpha = 0.0;
+    v.baseWeight = 0.0;
     v.baseColor = vec3(0.0);
-    v.roughness = 0.0;
+    v.baseDiffuseRoughness = 0.0;
     v.metallic = 0.0;
-    v.occlusion = 0.0;
     v.specular = 0.0;
+    v.specularColor = vec3(0.0);
+    v.roughness = 0.0;
+    v.specularIor = 0.0;
+    v.specularRoughnessAnisotropy = 0.0;
+    v.transmissionWeight = 0.0;
+    v.transmissionColor = vec3(0.0);
+    v.transmissionDepth = 0.0;
+    v.transmissionScatter = vec3(0.0);
+    v.transmissionScatterAnisotropy = 0.0;
+    v.transmissionDispersionScale = 0.0;
+    v.transmissionDispersionAbbeNumber = 0.0;
+    v.subsurfaceWeight = 0.0;
+    v.subsurfaceColor = vec3(0.0);
+    v.subsurfaceRadius = 0.0;
+    v.subsurfaceRadiusScale = vec3(0.0);
+    v.subsurfaceScatterAnisotropy = 0.0;
+    v.fuzzWeight = 0.0;
+    v.fuzzColor = vec3(0.0);
+    v.fuzzRoughness = 0.0;
+    v.coatWeight = 0.0;
+    v.coatColor = vec3(0.0);
+    v.coatRoughness = 0.0;
+    v.coatRoughnessAnisotropy = 0.0;
+    v.coatIor = 0.0;
+    v.coatDarkening = 0.0;
+    v.thinFilmWeight = 0.0;
+    v.thinFilmThickness = 0.0;
+    v.thinFilmIor = 0.0;
+    v.emissionLuminance = 0.0;
+    v.emissionColor = vec3(0.0);
+    v.geometryThinWalled = false;
+    v.normalWS = vec3(0.0);
+    v.geometryCoatNormal = vec3(0.0);
+    v.geometryTangent = vec3(0.0);
+    v.geometryCoatTangent = vec3(0.0);
+    v.occlusion = 0.0;
     v.lightBlock = 0.0;
     v.lightSky = 0.0;
     v.materialFlags = uint(0);
     v.shadingModel = uint(0);
     v.customData = vec4(0.0);
-    v.normalWS = vec3(0.0);
     v.depth = 0.0;
     v.shadowMask = vec4(0.0);
     v.meshRenderingLayers = uint(0);
-    v.globalIllumination = vec4(0.0);
+    v.gi = vec4(0.0);
     return v;
 }
 
@@ -594,26 +653,26 @@ GBufferData ruriSelfGBuffer(RuriData rd) {
     return g;
 }
 
-// LinearToSRGB:URP 内建。其 C# 镜像的 float3 重载体是**向真身的委托** —— Unity 腿从不发射该函数
-// (URP include 提供),故自递归在那边是不可见的潜伏项;本宿主内联镜像即 'Recursion detected'。
+// LinearToSRGB:RuriRP 内建。其 C# 镜像的 float3 重载体是**向真身的委托** —— 该函数从不发射
+// (RuriRP include 提供),故自递归在那边是不可见的潜伏项;本宿主内联镜像即 'Recursion detected'。
 // 由宿主前导件兑现,名字进 HostProvides 后镜像不再编译。
 float LinearToSRGB(float c) { return (c <= 0.0031308) ? (c * 12.9232102) : (1.055 * pow(abs(c), 1.0 / 2.4) - 0.055); }
 vec3 LinearToSRGB(vec3 c) { return vec3(LinearToSRGB(c.r), LinearToSRGB(c.g), LinearToSRGB(c.b)); }
 //----------------------------------------------------------------------endregion
 
 //----------------------------------------------------------------------region 引擎态兑现(配方)
-#define UNITY_MATRIX_I_M (inverse(ruriObjectToWorld()))
-#define UNITY_MATRIX_I_V (inverse(uniform_camera_view_matrix))
-#define UNITY_MATRIX_M (ruriObjectToWorld())
-#define UNITY_MATRIX_V (uniform_camera_view_matrix)
+#define RURI_MATRIX_I_M (inverse(ruriObjectToWorld()))
+#define RURI_MATRIX_I_V (inverse(uniform_camera_view_matrix))
+#define RURI_MATRIX_M (ruriObjectToWorld())
+#define RURI_MATRIX_V (uniform_camera_view_matrix)
+#define RuriLightData (vec4(0.0, 0.0, 1.0, 0.0))
+#define RuriOrthoParams (vec4(0.0, 0.0, 0.0, is_perspective ? 0.0 : 1.0))
+#define RuriWorldToObject (RURI_MATRIX_I_M)
+#define RuriWorldTransformParams (vec4(0.0, 0.0, 0.0, 1.0))
 #define _MainLightColor (vec4(1.0, 1.0, 1.0, 1.0))
 #define _MainLightPosition (vec4(normalize(light_main.xyz), 0.0))
 #define _ScaledScreenParams (vec4(1920.0, 1080.0, 1.0 + 1.0/1920.0, 1.0 + 1.0/1080.0))
 #define _WorldSpaceCameraPos (camera_pos)
-#define unity_LightData (vec4(0.0, 0.0, 1.0, 0.0))
-#define unity_OrthoParams (vec4(0.0, 0.0, 0.0, is_perspective ? 0.0 : 1.0))
-#define unity_WorldToObject (UNITY_MATRIX_I_M)
-#define unity_WorldTransformParams (vec4(0.0, 0.0, 0.0, 1.0))
 //----------------------------------------------------------------------endregion
 
 //----------------------------------------------------------------------region 宿主原生取值(通道/烘焙网格贴图/环境预滤波)
@@ -736,7 +795,7 @@ vec3 ResolveNormalWS(vec3 normalTS, vec3 positionWS, vec3 vertexNormalWS, vec4 t
 
 bool IsPerspectiveProjection()
 {
-    return unity_OrthoParams.w == 0.0;
+    return RuriOrthoParams.w == 0.0;
 }
 
 vec3 GetCameraPositionWS()
@@ -751,7 +810,7 @@ vec3 GetCurrentViewPosition()
 
 vec3 GetViewForwardDir()
 {
-    vec3 row2 = float3(UNITY_MATRIX_V[0].z, UNITY_MATRIX_V[1].z, UNITY_MATRIX_V[2].z);
+    vec3 row2 = float3(RURI_MATRIX_V[0].z, RURI_MATRIX_V[1].z, RURI_MATRIX_V[2].z);
     return -row2;
 }
 
@@ -851,13 +910,57 @@ void InitializeCharaData(CharaVaryings input_, out RuriData outRuriData)
     outRuriData.bakedGI = half3(0, 0, 0);
 }
 
+// OpenPBR 缺省值(open_pbr_surface.mtlx:8-80 各 value)。
+RuriGBufferData OpenPbrSurface()
+{
+    RuriGBufferData surface = ruriZeroRuriGBufferData();
+    surface.alpha = 1.0;
+    surface.baseWeight = 1.0;
+    surface.baseColor = float3(0.8, 0.8, 0.8);
+    surface.baseDiffuseRoughness = 0.0;
+    surface.metallic = 0.0;
+    surface.specular = 1.0;
+    surface.specularColor = float3(1.0, 1.0, 1.0);
+    surface.roughness = 0.3;
+    surface.specularIor = 1.5;
+    surface.specularRoughnessAnisotropy = 0.0;
+    surface.transmissionWeight = 0.0;
+    surface.transmissionColor = float3(1.0, 1.0, 1.0);
+    surface.transmissionDepth = 0.0;
+    surface.transmissionScatter = float3(0.0, 0.0, 0.0);
+    surface.transmissionScatterAnisotropy = 0.0;
+    surface.transmissionDispersionScale = 0.0;
+    surface.transmissionDispersionAbbeNumber = 20.0;
+    surface.subsurfaceWeight = 0.0;
+    surface.subsurfaceColor = float3(0.8, 0.8, 0.8);
+    surface.subsurfaceRadius = 1.0;
+    surface.subsurfaceRadiusScale = float3(1.0, 0.5, 0.25);
+    surface.subsurfaceScatterAnisotropy = 0.0;
+    surface.fuzzWeight = 0.0;
+    surface.fuzzColor = float3(1.0, 1.0, 1.0);
+    surface.fuzzRoughness = 0.5;
+    surface.coatWeight = 0.0;
+    surface.coatColor = float3(1.0, 1.0, 1.0);
+    surface.coatRoughness = 0.0;
+    surface.coatRoughnessAnisotropy = 0.0;
+    surface.coatIor = 1.6;
+    surface.coatDarkening = 1.0;
+    surface.thinFilmWeight = 0.0;
+    surface.thinFilmThickness = 0.5;
+    surface.thinFilmIor = 1.4;
+    surface.emissionLuminance = 0.0;
+    surface.emissionColor = float3(1.0, 1.0, 1.0);
+    surface.geometryThinWalled = false;
+    return surface;
+}
+
 // ---- 主光 ----
 
 Light GetMainLight()
 {
     Light light = ruriZeroLight();
     light.direction = _MainLightPosition.xyz;
-    light.distanceAttenuation = unity_LightData.z;
+    light.distanceAttenuation = RuriLightData.z;
     light.shadowAttenuation = 1.0;
     light.color = _MainLightColor.xyz;
     light.layerMask = _MainLightLayerMask;
@@ -878,8 +981,8 @@ vec3 SafeNormalize(vec3 inVec)
 void GirlsFrontline_Outline(inout RuriData ruriData, CharaVaryings input_, inout RuriGBufferData outputData)
 {
     Light mainLight = GetMainLight();
-    vec3 lightOS = SafeNormalize(mul(mat3(unity_WorldToObject), mainLight.direction));
-    vec2 radialOS = mul(unity_WorldToObject, float4(input_.positionWS, 1.0)).xz;
+    vec3 lightOS = SafeNormalize(mul(mat3(RuriWorldToObject), mainLight.direction));
+    vec2 radialOS = mul(RuriWorldToObject, float4(input_.positionWS, 1.0)).xz;
     vec2 radial = radialOS * rsqrt(max(dot(radialOS, radialOS), 1.175494351e-38));
     float azimuth = (dot(radial, lightOS.xz) + 1.0) * 0.5;
     vec4 tint = lerp(_OutlineShadowColor, _OutlineColor, azimuth) * _OutlineIntensity;
@@ -891,7 +994,7 @@ void GirlsFrontline_Outline(inout RuriData ruriData, CharaVaryings input_, inout
     outputData.metallic = ruriData.metallic;
     outputData.specular = ruriData.specular;
     outputData.normalWS = input_.normalWS;
-    outputData.globalIllumination = float4(color, 1.0);
+    outputData.gi = float4(color, 1.0);
 }
 
 // 真源所有 uber 分支共用的开头:底色按 <c>_BaseMap_ST</c> 采样再乘 <c>_BaseColor</c>;
@@ -922,12 +1025,12 @@ float GirlsFrontline_MainLightShadow(vec3 positionWS, vec3 lightDirection, vec4 
     return MainLightShadow(vec4(0.0), samplePosition, shadowMask, _MainLightOcclusionProbes);
 }
 
-// b3035 第 305-334 行:光向进物体空间取 xz 归一化(真源 <c>mul(unity_WorldToObject, L)</c>;
-// 这里点乘 <c>UNITY_MATRIX_M</c> 的三列,刚体 + 等比缩放下同一方向),<c>_FaceLightDirAdjustment</c> 把它往 (0, 1) 掰。
+// b3035 第 305-334 行:光向进物体空间取 xz 归一化(真源 <c>mul(RuriWorldToObject, L)</c>;
+// 这里点乘 <c>RURI_MATRIX_M</c> 的三列,刚体 + 等比缩放下同一方向),<c>_FaceLightDirAdjustment</c> 把它往 (0, 1) 掰。
 // <paramref name="upFade"/> = <c>1 - |物体空间光向.z|</c>(三维单位化后的 z)。
 vec2 GirlsFrontline_FaceLightXZ(vec3 lightDirection, out float upFade)
 {
-    vec3 objectLight = ruriNormalize(float3(dot(lightDirection, UNITY_MATRIX_M[0].xyz), dot(lightDirection, UNITY_MATRIX_M[1].xyz), dot(lightDirection, UNITY_MATRIX_M[2].xyz)));
+    vec3 objectLight = ruriNormalize(float3(dot(lightDirection, RURI_MATRIX_M[0].xyz), dot(lightDirection, RURI_MATRIX_M[1].xyz), dot(lightDirection, RURI_MATRIX_M[2].xyz)));
     upFade = 1.0 - abs(objectLight.z);
     vec2 lightXZ = ruriNormalize(float2(objectLight.x, objectLight.z));
     if (_FaceLightDirAdjustment > 0.0)
@@ -975,8 +1078,8 @@ vec3 GirlsFrontline_Diffuse(float attenuation, float row)
 // 再乘 N·V、<c>_Anisotropy</c>、1/π、<c>saturate(4·(光向.y·0.5 + 0.5) - 3)</c> 与 SDF。
 float GirlsFrontline_FaceSpecular(vec2 faceUV, vec2 lightXZ, vec3 viewDirectionWS, vec3 normalWS, float faceShadow)
 {
-    vec3 cameraForwardWS = -UNITY_MATRIX_I_V[2].xyz;
-    vec3 objectForward = ruriNormalize(float3(dot(cameraForwardWS, UNITY_MATRIX_M[0].xyz), dot(cameraForwardWS, UNITY_MATRIX_M[1].xyz), dot(cameraForwardWS, UNITY_MATRIX_M[2].xyz)));
+    vec3 cameraForwardWS = -RURI_MATRIX_I_V[2].xyz;
+    vec3 objectForward = ruriNormalize(float3(dot(cameraForwardWS, RURI_MATRIX_M[0].xyz), dot(cameraForwardWS, RURI_MATRIX_M[1].xyz), dot(cameraForwardWS, RURI_MATRIX_M[2].xyz)));
     vec2 steered = ruriNormalize(float2(lightXZ.x + (objectForward.x - lightXZ.x) * 0.85, lightXZ.y + (objectForward.z - lightXZ.y) * 0.85));
     vec2 shapeUV = float2((steered.x < 0.0 ? (1.0 - faceUV.x) : faceUV.x), faceUV.y + -viewDirectionWS.y * _AnisotropyShift);
     vec3 shape = texture(_BlendTex, shapeUV).xyz;
@@ -1054,13 +1157,13 @@ vec3 GirlsFrontline_EnvironmentSpecular(vec3 specularColor, float roughness, flo
     float offset = environmentBRDF.y;
     if (_UseRampMap)
     {
-        vec3 cameraRight = float3(UNITY_MATRIX_V[0].x, UNITY_MATRIX_V[1].x, UNITY_MATRIX_V[2].x);
-        vec3 lightSide = ruriNormalize(sign(dot(cameraRight, lightDirection)) * UNITY_MATRIX_I_V[0].xyz);
+        vec3 cameraRight = float3(RURI_MATRIX_V[0].x, RURI_MATRIX_V[1].x, RURI_MATRIX_V[2].x);
+        vec3 lightSide = ruriNormalize(sign(dot(cameraRight, lightDirection)) * RURI_MATRIX_I_V[0].xyz);
         offset = textureLod(_RampMap, ruriUvClamp(_RampMap, float2(environmentBRDF.y * saturate(dot(normalWS, lightSide)), 0.625)), 0.0).x;
     }
     vec3 reflectDirection = reflect(-viewDirectionWS, normalWS);
-    vec4 encodedIrradiance = vec4(0.2158605, 0.2158605, 0.2158605, 0.5);
-    vec3 probeColor = DecodeHDREnvironment(encodedIrradiance, unity_SpecCube0_HDR);
+    vec4 encodedIrradiance = RuriSpecCube0.SampleLevel(samplerRuriSpecCube0, reflectDirection, roughness * 6.0);
+    vec3 probeColor = DecodeHDREnvironment(encodedIrradiance, RuriSpecCube0HDR);
     return probeColor * (specularColor * environmentBRDF.x + offset);
 }
 
@@ -1090,7 +1193,8 @@ void GirlsFrontline_Face(inout RuriData ruriData, CharaVaryings input_, inout Ru
     inputData.normalizedScreenSpaceUV = ruriData.normalizedScreenSpaceUV;
     inputData.positionWS = lightPosition;
     uint pixelLightCount = GetAdditionalLightsCount();
-    LIGHT_LOOP_BEGIN(pixelLightCount)
+    for (uint lightIndex = 0u; lightIndex < pixelLightCount; ++lightIndex)
+    {
         Light light = GetAdditionalLight(lightIndex, lightPosition, shadowMask);
         float additionalUpFade;
         vec2 additionalXZ = GirlsFrontline_FaceLightXZ(light.direction, additionalUpFade);
@@ -1098,7 +1202,7 @@ void GirlsFrontline_Face(inout RuriData ruriData, CharaVaryings input_, inout Ru
         float punctual = max(dot(normalWS, light.direction), 0.0);
         float attenuation = (GirlsFrontline_AdditionalLightKind(lightIndex) < 1.0 ? directional : punctual);
         color += albedo * GirlsFrontline_Diffuse(attenuation, 0.875) * light.color * light.distanceAttenuation;
-    LIGHT_LOOP_END
+    }
     color += GirlsFrontline_EnvironmentSpecular(float3(0.04, 0.04, 0.04), 1.0, max(dot(normalWS, viewDirectionWS), 0.0), normalWS, viewDirectionWS, lightDirection);
     color *= _FinalTint.xyz;
     outputData.baseColor = ruriData.albedo;
@@ -1106,11 +1210,11 @@ void GirlsFrontline_Face(inout RuriData ruriData, CharaVaryings input_, inout Ru
     outputData.metallic = 0.0;
     outputData.specular = 0.0;
     outputData.normalWS = normalWS;
-    outputData.globalIllumination = float4(color, ruriData.alpha);
+    outputData.gi = float4(color, ruriData.alpha);
 }
 
 // b384 —— 两张图各走自己的视差位移(顶点腿算的一维偏移:物体空间视线的 z × 顶点色 g × 切线手性
-// × <c>unity_WorldTransformParams.w</c>,只加在 u 上),底色不乘 <c>_BaseColor</c>。
+// × <c>RuriWorldTransformParams.w</c>,只加在 u 上),底色不乘 <c>_BaseColor</c>。
 // 主光:<c>N·L × 阴影</c> 进 <c>lerp(_ShadowIntensity, 1, ·)</c> 当漫反射、乘高光图当高光,都乘主光色、不乘距离项;
 // 环境漫反射**无条件**拍平(与 uber 的 <c>_UseGIFlatten</c> 同一式);附加光是 <c>(底色 + 高光图) × N·L</c>,
 // 位置沿法线外推 0.02。出射 alpha 恒 0。
@@ -1118,9 +1222,9 @@ void GirlsFrontline_Eyes(inout RuriData ruriData, CharaVaryings input_, inout Ru
 {
     vec3 normalWS = ruriNormalize(input_.normalWS);
     vec3 viewDirectionWS = ruriData.viewDirectionWS;
-    vec3 objectView = ruriNormalize(float3(dot(viewDirectionWS, UNITY_MATRIX_M[0].xyz), dot(viewDirectionWS, UNITY_MATRIX_M[1].xyz), dot(viewDirectionWS, UNITY_MATRIX_M[2].xyz)));
-    float parallax = objectView.z * input_.color.y * input_.tangentWS.w * unity_WorldTransformParams.w;
-    vec3 baseColor = ruriSampleSrgb(_MainTex, float2(input_.uv.x + parallax * _CorneaParallax, input_.uv.y)).xyz;
+    vec3 objectView = ruriNormalize(float3(dot(viewDirectionWS, RURI_MATRIX_M[0].xyz), dot(viewDirectionWS, RURI_MATRIX_M[1].xyz), dot(viewDirectionWS, RURI_MATRIX_M[2].xyz)));
+    float parallax = objectView.z * input_.color.y * input_.tangentWS.w * RuriWorldTransformParams.w;
+    vec3 baseColor = ruriRead_BaseMap(float2(input_.uv.x + parallax * _CorneaParallax, input_.uv.y)).xyz;
     vec3 specularMap = ruriSampleSrgb(_Specularmap, float2(input_.uv.x + parallax * _SpecularParallax, input_.uv.y)).xyz * _SpecularIntensity;
     Light mainLight = GetMainLight();
     vec3 lightDirection = mainLight.direction;
@@ -1136,24 +1240,25 @@ void GirlsFrontline_Eyes(inout RuriData ruriData, CharaVaryings input_, inout Ru
     inputData.normalizedScreenSpaceUV = ruriData.normalizedScreenSpaceUV;
     inputData.positionWS = lightPosition;
     uint pixelLightCount = GetAdditionalLightsCount();
-    LIGHT_LOOP_BEGIN(pixelLightCount)
+    for (uint lightIndex = 0u; lightIndex < pixelLightCount; ++lightIndex)
+    {
         Light light = GetAdditionalLight(lightIndex, lightPosition, shadowMask);
         color += light.distanceAttenuation * (lit * light.color) * max(dot(input_.normalWS, light.direction), 0.0);
-    LIGHT_LOOP_END
+    }
     color *= _FinalTint.xyz;
     outputData.baseColor = baseColor;
     outputData.roughness = ruriData.roughness;
     outputData.metallic = ruriData.metallic;
     outputData.specular = ruriData.specular;
     outputData.normalWS = normalWS;
-    outputData.globalIllumination = float4(color, 0.0);
+    outputData.gi = float4(color, 0.0);
 }
 
-// b64(<c>Blend One One</c>):<c>rgb = _MainTex.rgb · _MainColor.rgb · _SpecularIntensity ·
-// (saturate(N·L) · 阴影 · 0.8 + 0.2)</c>、<c>a = _MainTex.a · _MainColor.a</c>。
+// b64(<c>Blend One One</c>):<c>rgb = _BaseMap.rgb · _MainColor.rgb · _SpecularIntensity ·
+// (saturate(N·L) · 阴影 · 0.8 + 0.2)</c>、<c>a = _BaseMap.a · _MainColor.a</c>。
 void GirlsFrontline_EyeBlendAdd(inout RuriData ruriData, CharaVaryings input_, inout RuriGBufferData outputData)
 {
-    vec4 mask = ruriSampleSrgb(_MainTex, input_.uv);
+    vec4 mask = ruriRead_BaseMap(input_.uv);
     Light mainLight = GetMainLight();
     vec3 lightDirection = mainLight.direction;
     vec3 samplePosition = ruriData.positionWS + lightDirection * _ShadowBiasDistance;
@@ -1165,18 +1270,18 @@ void GirlsFrontline_EyeBlendAdd(inout RuriData ruriData, CharaVaryings input_, i
     outputData.metallic = ruriData.metallic;
     outputData.specular = ruriData.specular;
     outputData.normalWS = input_.normalWS;
-    outputData.globalIllumination = float4(color, mask.w * _MainColor.w);
+    outputData.gi = float4(color, mask.w * _MainColor.w);
 }
 
 vec4 WriteMultiplyFrame(vec3 factor, float coverage) {
     return ruriTransparentFrame(factor, coverage);
 }
 
-// b16(<c>Blend DstColor Zero</c>):<c>rgb = 1 + _SpecularIntensity · (_MainTex.rgb · _MainColor.rgb - 1)</c>,
+// b16(<c>Blend DstColor Zero</c>):<c>rgb = 1 + _SpecularIntensity · (_BaseMap.rgb · _MainColor.rgb - 1)</c>,
 // 也就是「乘进帧缓冲的因子」;这个部位的 <c>[StylePart]</c> 照抄了那行 <c>Blend</c>,落帧交给宿主。
 void GirlsFrontline_EyeBlendMultiply(inout RuriData ruriData, CharaVaryings input_, inout RuriGBufferData outputData)
 {
-    vec4 mask = ruriSampleSrgb(_MainTex, input_.uv);
+    vec4 mask = ruriRead_BaseMap(input_.uv);
     vec3 factor = 1.0 + _SpecularIntensity * (mask.xyz * _MainColor.xyz - 1.0);
     vec4 frame = WriteMultiplyFrame(factor, ruriData.alpha);
     ruriData.alpha = frame.w;
@@ -1185,7 +1290,7 @@ void GirlsFrontline_EyeBlendMultiply(inout RuriData ruriData, CharaVaryings inpu
     outputData.metallic = ruriData.metallic;
     outputData.specular = ruriData.specular;
     outputData.normalWS = input_.normalWS;
-    outputData.globalIllumination = float4(frame.xyz, 1.0);
+    outputData.gi = float4(frame.xyz, 1.0);
 }
 
 // b3024 第 137-177 行:法线图的 x 取 <c>r·a</c>、y 取 <c>1 - g</c>(绿通道朝下的约定),z 由单位长补出。
@@ -1232,11 +1337,12 @@ void GirlsFrontline_Anisotropic(inout RuriData ruriData, CharaVaryings input_, i
     inputData.normalizedScreenSpaceUV = ruriData.normalizedScreenSpaceUV;
     inputData.positionWS = lightPosition;
     uint pixelLightCount = GetAdditionalLightsCount();
-    LIGHT_LOOP_BEGIN(pixelLightCount)
+    for (uint lightIndex = 0u; lightIndex < pixelLightCount; ++lightIndex)
+    {
         Light light = GetAdditionalLight(lightIndex, lightPosition, shadowMask);
         vec3 additional = GirlsFrontline_Diffuse(max(dot(normalWS, light.direction), 0.0), 0.875);
         color += albedo * additional * light.color * light.distanceAttenuation;
-    LIGHT_LOOP_END
+    }
     color += GirlsFrontline_EnvironmentSpecular(float3(0.04, 0.04, 0.04), 1.0, max(dot(normalWS, viewDirectionWS), 0.0), normalWS, viewDirectionWS, lightDirection);
     color *= _FinalTint.xyz;
     outputData.baseColor = ruriData.albedo;
@@ -1244,7 +1350,7 @@ void GirlsFrontline_Anisotropic(inout RuriData ruriData, CharaVaryings input_, i
     outputData.metallic = 0.0;
     outputData.specular = 0.0;
     outputData.normalWS = normalWS;
-    outputData.globalIllumination = float4(color, ruriData.alpha);
+    outputData.gi = float4(color, ruriData.alpha);
 }
 
 // b3026 第 1048-1093 行:丝袜的各向异性 D。切向轴是 <c>normalize(副切线) × N</c>、副轴是 <c>N × 切向轴</c>,
@@ -1359,11 +1465,12 @@ void GirlsFrontline_Body(inout RuriData ruriData, CharaVaryings input_, inout Ru
     inputData.normalizedScreenSpaceUV = ruriData.normalizedScreenSpaceUV;
     inputData.positionWS = lightPosition;
     uint pixelLightCount = GetAdditionalLightsCount();
-    LIGHT_LOOP_BEGIN(pixelLightCount)
+    for (uint lightIndex = 0u; lightIndex < pixelLightCount; ++lightIndex)
+    {
         Light light = GetAdditionalLight(lightIndex, lightPosition, shadowMask);
         vec3 additional = GirlsFrontline_BodyLight(light.direction, 1.0, 0.875, normalWS, viewDirectionWS, bitangentWS, diffuseColor, specularColor, roughness, NoV, anisotropicDistribution);
         color += additional * light.color * light.distanceAttenuation;
-    LIGHT_LOOP_END
+    }
     color += GirlsFrontline_EnvironmentSpecular(specularColor, roughness, NoVRaw, normalWS, viewDirectionWS, lightDirection);
     color += emission;
     color *= _FinalTint.xyz;
@@ -1372,7 +1479,7 @@ void GirlsFrontline_Body(inout RuriData ruriData, CharaVaryings input_, inout Ru
     outputData.metallic = metallic;
     outputData.specular = rmo.w;
     outputData.normalWS = normalWS;
-    outputData.globalIllumination = float4(color, ruriData.alpha);
+    outputData.gi = float4(color, ruriData.alpha);
 }
 
 // 部位 = 材质指着哪份着色器(<c>ShaderName</c>),不是属性指纹。
@@ -1412,33 +1519,14 @@ void CalcRuriNPR(inout RuriData ruriData, CharaVaryings input_, inout RuriGBuffe
     Fragment_GirlsFrontline(ruriData, input_, outputData, facing);
 }
 
-vec3 PackGBufferNormal(vec3 normalWS)
+SurfaceFragOutput SurfaceOutputOf(RuriGBufferData outputData)
 {
-    float l1 = abs(normalWS.x) + abs(normalWS.y) + abs(normalWS.z);
-    float inv = 1.0 / ((l1 > 1e-6 ? l1 : 1e-6));
-    vec3 n = normalWS * inv;
-    float t = saturate(-n.z);
-    vec2 oct = float2(n.x + ((n.x >= 0.0 ? t : -t)), n.y + ((n.y >= 0.0 ? t : -t)));
-    vec2 remapped = saturate(float2(oct.x * 0.5 + 0.5, oct.y * 0.5 + 0.5));
-    uint2 i = uint2(uint((remapped.x * 4095.5)), uint((remapped.y * 4095.5)));
-    uint2 hi = uint2(i.x >> 8, i.y >> 8);
-    uint2 lo = uint2(i.x & 255, i.y & 255);
-    return float3(lo.x / 255.0, lo.y / 255.0, (hi.x | (hi.y << 4)) / 255.0);
-}
-
-GBufferFragOutput RuriGBufferDataToCharaGbuffer(RuriData ruriData, RuriGBufferData outputData)
-{
-    vec3 packedNormalWS = PackGBufferNormal(outputData.normalWS);
-    GBufferFragOutput output_ = ruriZeroGBufferFragOutput();
-    float unused = 0;
+    SurfaceFragOutput output_;
     output_.gBuffer0 = float4(outputData.baseColor, outputData.alpha);
-    output_.gBuffer1 = float4(unused, outputData.metallic, outputData.specular, outputData.occlusion);
-    output_.gBuffer2 = float4(packedNormalWS, 1.0 - outputData.roughness);
-    output_.color = half4(outputData.globalIllumination);
     return output_;
 }
 
-GBufferFragOutput CharaMixedPassFragment(CharaVaryings input_, float facing)
+SurfaceFragOutput CharaMixedPassFragment(CharaVaryings input_, float facing)
 {
     RuriData ruriData;
     InitializeCharaData(input_, ruriData);
@@ -1456,16 +1544,16 @@ GBufferFragOutput CharaMixedPassFragment(CharaVaryings input_, float facing)
         ruriData.occlusion = 1.0;
         ruriData.specular = _SpecularIntensity;
     }
-    RuriGBufferData outputData = ruriZeroRuriGBufferData();
+    RuriGBufferData outputData = OpenPbrSurface();
     CalcRuriNPR(ruriData, input_, outputData, facing);
-    outputData.baseColor = outputData.globalIllumination.xyz;
+    outputData.baseColor = outputData.gi.xyz;
     outputData.alpha = ruriData.alpha;
     if (ruriData.overClearedBackdrop > 0.5)
     {
         outputData.baseColor = outputData.baseColor * outputData.alpha;
         outputData.alpha = 1.0;
     }
-    return RuriGBufferDataToCharaGbuffer(ruriData, outputData);
+    return SurfaceOutputOf(outputData);
 }
 
 //----------------------------------------------------------------------region Shader 入口
@@ -1481,7 +1569,7 @@ void shade(V2F inputs) {
     ruriInput.positionNDC = float4(0.0, 0.0, 1.0, 1.0);
     ruriInput.color = float4(1.0, 1.0, 1.0, 1.0);
     ruriInput.positionCS = gl_FragCoord;
-    GBufferFragOutput ruriOut = CharaMixedPassFragment(ruriInput, ((uniform_facing >= 0) ? 1.0 : -1.0));
+    SurfaceFragOutput ruriOut = CharaMixedPassFragment(ruriInput, ((uniform_facing >= 0) ? 1.0 : -1.0));
     alphaOutput(ruriOut.gBuffer0.a);
     diffuseShadingOutput(ruriOut.gBuffer0.rgb);
 }
