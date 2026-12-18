@@ -1694,6 +1694,10 @@ def _export_usd(context, arguments):
     tree = usd_layout.Layout(arguments["root"], arguments["product"], usd_layout.BINARY).base
     start = time.time()
     report = yield app_command.Read(write, 0.9)
+    sources = report.pop("sources")
+    if arguments["sources"]:
+        with open(arguments["sources"], "w", encoding="utf-8") as handle:
+            json.dump(sources, handle)
     written = {os.path.join(folder, name) for folder, _children, files in os.walk(tree) for name in files
                if not name.endswith(".meta") and os.path.getmtime(os.path.join(folder, name)) >= start}
     folders = {os.path.dirname(path) for path in written}
@@ -1719,7 +1723,8 @@ EXPORT_USD = app_command.COMMANDS.define(
                app_state.Field("performances", app_state.STRING, ""),
                app_state.Field("root", app_state.STRING, ""),
                app_state.Field("product", app_state.STRING, ""),
-               app_state.Field("scene", app_state.STRING, "")))
+               app_state.Field("scene", app_state.STRING, ""),
+               app_state.Field("sources", app_state.STRING, "")))
 
 
 def _texture_roles_save(context, arguments):

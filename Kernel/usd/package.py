@@ -111,6 +111,7 @@ def export(statement, scene_name, root, product, families, extension, textures=N
 
     stated = statement.colliders
     written = []
+    sources = {}
     offered = {}
     performed = {}
     placed_keys = set()
@@ -156,6 +157,7 @@ def export(statement, scene_name, root, product, families, extension, textures=N
             assigned.add(name.lower())
             report.setdefault("character_names", []).append({"name": name, "root": root_path, "index": index, "was": kept})
             layer_path = layout.character(name)
+            sources[layer_path] = "{0}#{1}".format(root_path, nth)
             clips = tuple(performances(rig, hierarchy.nodes[index])) if performances is not None else ()
             for target in dict.fromkeys(target for clip in clips for target in clip.targets):
                 rig.target(target)
@@ -166,6 +168,7 @@ def export(statement, scene_name, root, product, families, extension, textures=N
             rest = _rest_of(rig, hierarchy)
             for clip in clips:
                 layer = layout.animation(name, book.name(animations.ANIMATION_KIND, clip.key, file_stem(clip.name)))
+                sources[layer] = sources[layer_path] + "/" + clip.key
                 found = owners(rig, hierarchy.nodes[index], clip) if owners is not None else ()
                 where = tuple(dict.fromkeys(found))
                 known = performed.get((rest, clip.key, where))
@@ -186,7 +189,9 @@ def export(statement, scene_name, root, product, families, extension, textures=N
     report["character_layers"] = len(written)
     for key, clip in offered.items():
         if key not in placed_keys:
-            carried = animations.author_carrier(layout.clip(book.name(animations.ANIMATION_KIND, key, file_stem(clip.name))), identifier(clip.name), clip)
+            layer = layout.clip(book.name(animations.ANIMATION_KIND, key, file_stem(clip.name)))
+            sources[layer] = key
+            carried = animations.author_carrier(layer, identifier(clip.name), clip)
             report.setdefault("animation_carriers", []).append(dict(carried, clip=clip.name, key=key))
 
     pieces = {}
@@ -206,7 +211,9 @@ def export(statement, scene_name, root, product, families, extension, textures=N
         if piece is None:
             name = _asset_name(mesh)
             folder = folders.claim(("pieces", scene_name), file_stem(mesh.name or node.name))
-            piece = statics.author(layout.static(scene_name, folder), name, mesh, node.materials, statement,
+            layer = layout.static(scene_name, folder)
+            sources[layer] = "|".join((node.mesh, node.kind, *node.materials))
+            piece = statics.author(layer, name, mesh, node.materials, statement,
                                    textures, families, book)
             by_signature[signature] = piece
         pieces[node.index] = piece
@@ -226,7 +233,9 @@ def export(statement, scene_name, root, product, families, extension, textures=N
             continue
         name = _asset_name(mesh)
         folder = folders.claim(("pieces", scene_name), name + "_collision")
-        collision[collider.mesh] = statics.author(layout.static(scene_name, folder), name, mesh, [], statement, textures,
+        layer = layout.static(scene_name, folder)
+        sources[layer] = collider.mesh
+        collision[collider.mesh] = statics.author(layer, name, mesh, [], statement, textures,
                                                   families, book)
     report["collision_layers"] = len(collision)
     report["collider_rows"] = len(stated)
@@ -235,8 +244,11 @@ def export(statement, scene_name, root, product, families, extension, textures=N
         if collider.node not in on_joints:
             placements.setdefault(collider.node, []).append(collider)
     in_scene = {node: held for node, held in components.items() if node not in on_rigs}
-    report.update(scene.author(layout.scene(scene_name), scene_name, statement, hierarchy, set(rig_roots), covered,
+    layer = layout.scene(scene_name)
+    sources[layer] = scene_name
+    report.update(scene.author(layer, scene_name, statement, hierarchy, set(rig_roots), covered,
                                placed, pieces, placements, {**collision, **drawn}, in_scene))
+    report["sources"] = {**sources, **{path: sources[owner] + "/" + key for path, (owner, key) in textures.sources.items() if owner in sources}}
     report["textures_written"] = textures.written
     report["textures_linked"] = textures.linked
     report["textures_copied"] = textures.copied

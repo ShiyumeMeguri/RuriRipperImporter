@@ -56,6 +56,7 @@ class TextureStore:
         self._names = Namer()
         self._first = {}
         self._placed = {}
+        self.sources = {}
         self.written = 0
         self.linked = 0
         self.copied = 0
@@ -108,6 +109,7 @@ class TextureStore:
             self.written += 1
         else:
             self._duplicate(first, target)
+        self.sources[target] = (layer_path, key)
         self.total_bytes += os.path.getsize(target)
         placed = "./{0}/{1}".format(TEXTURES, os.path.basename(target))
         self._placed[(folder, key)] = placed
